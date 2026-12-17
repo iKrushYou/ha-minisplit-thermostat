@@ -371,3 +371,47 @@ async def test_fan_keep_as_swing_mode(hass, setup):
     await hass.services.async_call("switch", "turn_on", {"entity_id": KEEP}, blocking=True)
     await hass.async_block_till_done()
     assert hass.states.get(W).attributes["swing_mode"] == "on" and unit.hvac_mode == "fan_only"
+
+
+async def test_midea_style_unit_limits_presets_and_heat_cool(hass, setup):
+    """ESPHome/Midea units: setpoints 62.5-86, own presets, auto mode named heat_cool."""
+    unit, _ = setup
+    unit._attr_min_temp, unit._attr_max_temp = 62.5, 86
+    unit._attr_precision = unit._attr_target_temperature_step = 0.5
+    unit._attr_hvac_modes = ["off", "heat_cool", "cool", "heat", "fan_only", "dry"]
+    unit._attr_preset_modes = ["none", "boost", "eco", "sleep", "freeze protection"]
+    unit._attr_preset_mode = "eco"
+    unit._attr_supported_features |= ClimateEntityFeature.PRESET_MODE
+
+    async def set_preset(preset_mode):
+        unit.calls.append(("preset", preset_mode)); unit._attr_preset_mode = preset_mode; unit.async_write_ha_state()
+    unit.async_set_preset_mode = set_preset
+    unit.async_write_ha_state(); await hass.async_block_till_done()
+    ent = next(e for e in hass.data["climate"].entities if e.entity_id == W)
+    await room(hass, 66)
+    await svc(hass, "set_temperature", temperature=70, hvac_mode="heat")
+    later(hass, 6); await hass.async_block_till_done()
+    assert unit.hvac_mode == "heat" and unit.target_temperature == 86      # 88 clamped
+    assert unit.preset_mode == "none"
+    await room(hass, 78)
+    await svc(hass, "set_temperature", temperature=72, hvac_mode="cool")
+    later(hass, 12); await hass.async_block_till_done()
+    assert unit.hvac_mode == "cool" and unit.target_temperature == 63      # 61 clamped to the whole degree above 62.5
+    ent._last_cmd -= 200
+    unit.remote(mode="heat_cool")
+    await hass.async_block_till_done()
+    assert hass.states.get(W).state == "heat_cool"
+
+
+async def test_unit_refusing_a_command_does_not_raise(hass, setup):
+    unit, _ = setup
+
+    async def refuse(**kw):
+        from homeassistant.exceptions import HomeAssistantError
+        raise HomeAssistantError("not supported")
+    unit.async_set_temperature = refuse
+    await room(hass, 66)
+    await svc(hass, "set_temperature", temperature=70, hvac_mode="heat")
+    later(hass, 6); await hass.async_block_till_done()
+    assert unit.hvac_mode == "heat"
+    assert "failed" in hass.states.get(W).attributes["last_decision"]

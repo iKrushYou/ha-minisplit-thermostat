@@ -10,6 +10,7 @@ unit's own fan modes.
 from __future__ import annotations
 
 import logging
+import math
 import time
 from datetime import timedelta
 from typing import Any
@@ -32,6 +33,7 @@ from homeassistant.const import (
     STATE_UNKNOWN,
 )
 from homeassistant.core import Event, EventStateChangedData, HomeAssistant, State, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.event import (
@@ -55,6 +57,12 @@ _LOGGER = logging.getLogger(__name__)
 
 MODES = [HVACMode.OFF, HVACMode.HEAT, HVACMode.COOL, HVACMode.HEAT_COOL, HVACMode.FAN_ONLY]
 UNIT_DRIVABLE = {"off", "heat", "cool", "fan_only"}
+# Unit modes (set with the remote) and the thermostat mode they become. Units call
+# their own auto mode "auto" or "heat_cool".
+UNIT_MODE_MAP = {
+    "off": HVACMode.OFF, "heat": HVACMode.HEAT, "cool": HVACMode.COOL,
+    "fan_only": HVACMode.FAN_ONLY, "auto": HVACMode.HEAT_COOL, "heat_cool": HVACMode.HEAT_COOL,
+}
 
 
 async def async_setup_entry(
@@ -192,8 +200,8 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
         else:
             # First start: take the unit's current mode so nothing changes abruptly.
             unit = self.hass.states.get(self._unit)
-            if unit is not None and unit.state in ("off", "heat", "cool", "fan_only", "auto"):
-                self._attr_hvac_mode = HVACMode.HEAT_COOL if unit.state == "auto" else HVACMode(unit.state)
+            if unit is not None and unit.state in UNIT_MODE_MAP:
+                self._attr_hvac_mode = UNIT_MODE_MAP[unit.state]
             if unit is not None and (t := _f(unit.attributes.get(ATTR_TEMPERATURE))) is not None:
                 if self._attr_min_temp <= t <= self._attr_max_temp:
                     self._attr_target_temperature = t
@@ -376,17 +384,10 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
         want = self._to_raw(self._attr_fan_mode)
         if want is None or want == self._raw_speed():
             return
-        self._last_cmd = time.monotonic()
         if self._fan_select:
-            await self.hass.services.async_call(
-                "select", "select_option",
-                {ATTR_ENTITY_ID: self._fan_select, "option": want}, blocking=True,
-            )
+            await self._call("select", "select_option", {ATTR_ENTITY_ID: self._fan_select, "option": want})
         else:
-            await self.hass.services.async_call(
-                "climate", "set_fan_mode",
-                {ATTR_ENTITY_ID: self._unit, "fan_mode": want}, blocking=True,
-            )
+            await self._call("climate", "set_fan_mode", {ATTR_ENTITY_ID: self._unit, "fan_mode": want})
 
     @callback
     def _on_fan_keep(self) -> None:
@@ -483,8 +484,8 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
         ):
             return
         # A change we didn't make: someone used the remote or the unit's own app.
-        if new.state != old.state and new.state in ("off", "heat", "cool", "fan_only", "auto"):
-            mode = HVACMode.HEAT_COOL if new.state == "auto" else HVACMode(new.state)
+        if new.state != old.state and new.state in UNIT_MODE_MAP:
+            mode = UNIT_MODE_MAP[new.state]
             _LOGGER.info("%s: unit mode changed outside HA to %s", self.entity_id, new.state)
             self._attr_hvac_mode = mode
             if self._attr_preset_mode == PRESET_AWAY:
@@ -574,7 +575,7 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
         want = self._want(umode)
         if want not in UNIT_DRIVABLE:
             want = umode
-        drive = self._heat_drive if want == "heat" else self._cool_drive
+        drive = self._drive(unit, want)
         unit_sp = _f(unit.attributes.get(ATTR_TEMPERATURE))
 
         if want != umode:
@@ -590,11 +591,10 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
                 )
                 self.async_write_ha_state()
                 return
-            self._last_cmd = time.monotonic()
-            await self.hass.services.async_call(
-                "climate", "set_hvac_mode",
-                {ATTR_ENTITY_ID: self._unit, ATTR_HVAC_MODE: want}, blocking=True,
-            )
+            if not await self._call(
+                "climate", "set_hvac_mode", {ATTR_ENTITY_ID: self._unit, ATTR_HVAC_MODE: want}
+            ):
+                return
             if want != "off":
                 self._cancel_push()
                 self._push_unsub = async_call_later(
@@ -606,30 +606,57 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
             )
             _LOGGER.info("%s: %s", self.entity_id, self._decision)
         elif want in ("heat", "cool") and unit_sp != drive:
-            self._last_cmd = time.monotonic()
-            await self.hass.services.async_call(
-                "climate", "set_temperature",
-                {ATTR_ENTITY_ID: self._unit, ATTR_TEMPERATURE: drive}, blocking=True,
-            )
+            if not await self._call(
+                "climate", "set_temperature", {ATTR_ENTITY_ID: self._unit, ATTR_TEMPERATURE: drive}
+            ):
+                return
             self._decision = f"unit setpoint {unit_sp} -> {drive}"
         else:
             self._decision = f"[{self._attr_hvac_mode}] room {self._room_t}: unit stays {umode}"
         self.async_write_ha_state()
+
+    def _drive(self, unit: State, mode: str) -> float:
+        """Max heat or max cool setpoint, kept inside what the unit accepts."""
+        drive = self._heat_drive if mode == "heat" else self._cool_drive
+        lo, hi = _f(unit.attributes.get("min_temp")), _f(unit.attributes.get("max_temp"))
+        # Whole degrees inside the limits: HA may round a half degree out of range.
+        if hi is not None:
+            drive = min(drive, float(math.floor(hi)))
+        if lo is not None:
+            drive = max(drive, float(math.ceil(lo)))
+        return drive
+
+    async def _call(self, domain: str, service: str, data: dict[str, Any]) -> bool:
+        """Command the unit; a refusal is logged and shown, not raised."""
+        self._last_cmd = time.monotonic()
+        try:
+            await self.hass.services.async_call(domain, service, data, blocking=True)
+        except (HomeAssistantError, ValueError) as err:
+            _LOGGER.warning("%s: %s.%s %s failed: %s", self.entity_id, domain, service, data, err)
+            self._decision = f"{domain}.{service} failed: {err}"
+            self.async_write_ha_state()
+            return False
+        return True
 
     async def _push_drive(self, _now: Any = None) -> None:
         self._push_unsub = None
         unit = self.hass.states.get(self._unit)
         if unit is None or unit.state in ("off", STATE_UNAVAILABLE, STATE_UNKNOWN):
             return
+        # The unit's own presets (eco, sleep, boost...) would change how it runs.
+        preset = unit.attributes.get("preset_mode")
+        if preset not in (None, "none") and "none" in (unit.attributes.get("preset_modes") or []):
+            await self._call(
+                "climate", "set_preset_mode", {ATTR_ENTITY_ID: self._unit, "preset_mode": "none"}
+            )
         await self._push_speed()
+        unit = self.hass.states.get(self._unit) or unit
         if unit.state not in ("heat", "cool"):
             return
-        drive = self._heat_drive if unit.state == "heat" else self._cool_drive
+        drive = self._drive(unit, unit.state)
         if _f(unit.attributes.get(ATTR_TEMPERATURE)) != drive:
-            self._last_cmd = time.monotonic()
-            await self.hass.services.async_call(
-                "climate", "set_temperature",
-                {ATTR_ENTITY_ID: self._unit, ATTR_TEMPERATURE: drive}, blocking=True,
+            await self._call(
+                "climate", "set_temperature", {ATTR_ENTITY_ID: self._unit, ATTR_TEMPERATURE: drive}
             )
 
 
