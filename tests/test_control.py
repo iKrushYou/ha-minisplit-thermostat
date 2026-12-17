@@ -18,20 +18,26 @@ from custom_components.minisplit_thermostat.const import DOMAIN
 UNIT = "climate.fake_unit"
 SENSOR = "sensor.room"
 W = "climate.master_bedroom"
+KEEP = "switch.master_bedroom_fan_keep"
 
 
 class FakeUnit(ClimateEntity):
     _attr_name = "fake unit"
     _attr_unique_id = "fake_unit"
     _attr_hvac_modes = ["off", "heat", "cool", "fan_only", "auto", "dry"]
-    _attr_supported_features = ClimateEntityFeature.TARGET_TEMPERATURE | ClimateEntityFeature.TURN_ON | ClimateEntityFeature.TURN_OFF
+    _attr_supported_features = ClimateEntityFeature.TARGET_TEMPERATURE | ClimateEntityFeature.FAN_MODE | ClimateEntityFeature.TURN_ON | ClimateEntityFeature.TURN_OFF
+    _attr_fan_modes = ["auto", "low", "medium", "high", "top"]
     _attr_temperature_unit = UnitOfTemperature.FAHRENHEIT
     _attr_min_temp, _attr_max_temp = 39, 88
 
     def __init__(self):
         self._attr_hvac_mode = HVACMode.FAN_ONLY
         self._attr_target_temperature = 70
+        self._attr_fan_mode = "low"
         self.calls = []
+
+    async def async_set_fan_mode(self, fan_mode):
+        self.calls.append(("fan", fan_mode)); self._attr_fan_mode = fan_mode; self.async_write_ha_state()
 
     async def async_set_hvac_mode(self, hvac_mode):
         self.calls.append(("mode", hvac_mode)); self._attr_hvac_mode = hvac_mode; self.async_write_ha_state()
@@ -84,7 +90,9 @@ async def test_setup_takes_unit_mode(hass, setup):
     st = hass.states.get(W)
     assert st.state == "fan_only"
     assert st.attributes["current_temperature"] == 70
-    assert st.attributes["fan_modes"] == ["on", "auto"]
+    assert st.attributes["fan_modes"] == ["auto", "low", "medium", "high", "top"]
+    assert st.attributes["fan_mode"] == "low"
+    assert hass.states.get(KEEP).state == "on"
     assert st.attributes["preset_modes"] == ["none", "away"]
 
 
@@ -107,7 +115,8 @@ async def test_heat_cycle_and_fan_keep(hass, setup):
     await room(hass, 72.2)
     assert unit.hvac_mode == "fan_only"        # reached target -> fan keep
     # fan keep off -> unit off when idle (user action applies at once)
-    await svc(hass, "set_fan_mode", fan_mode="auto")
+    await hass.services.async_call("switch", "turn_off", {"entity_id": KEEP}, blocking=True)
+    await hass.async_block_till_done()
     assert unit.hvac_mode == "off"
     # band: 71.5 is not <= 71, stays off
     ent._last_switch -= 700
@@ -223,3 +232,68 @@ async def test_mode_change_while_away_leaves_away(hass, setup):
     await svc(hass, "set_hvac_mode", hvac_mode="cool")
     a = hass.states.get(W).attributes
     assert a["preset_mode"] == "none" and a["pre_away"] is None
+
+
+
+async def test_fan_speed_from_unit_fan_modes(hass, setup):
+    unit, _ = setup
+    await svc(hass, "set_fan_mode", fan_mode="high")       # unit is in fan_only: applies now
+    assert unit.fan_mode == "high"
+    await svc(hass, "set_hvac_mode", hvac_mode="off")
+    await svc(hass, "set_fan_mode", fan_mode="top")         # unit off: remembered only
+    assert unit.fan_mode == "high"
+    await room(hass, 66)
+    await svc(hass, "set_temperature", temperature=70, hvac_mode="heat")
+    later(hass, 6); await hass.async_block_till_done()
+    assert unit.hvac_mode == "heat" and unit.fan_mode == "top"
+
+
+async def test_fan_speed_select_and_remote(hass, setup):
+    unit, entry = setup
+    SEL = "select.ac_fan_speed"
+    opts = ["Auto", "Mute", "Low", "Mid-Low", "Medium", "Mid-High", "High", "Strong"]
+    calls = []
+
+    async def select_option(call):
+        calls.append(call.data["option"])
+        hass.states.async_set(SEL, call.data["option"], {"options": opts})
+    hass.services.async_register("select", "select_option", select_option)
+    hass.states.async_set(SEL, "Low", {"options": opts})
+    hass.config_entries.async_update_entry(entry, options={**entry.options, "fan_speed_select": SEL})
+    await hass.async_block_till_done()                      # update listener reloads
+    st = hass.states.get(W)
+    assert st.attributes["fan_modes"] == opts and st.attributes["fan_mode"] == "Low"
+    await svc(hass, "set_fan_mode", fan_mode="Mid-High")
+    assert calls == ["Mid-High"]
+    ent = next(e for e in hass.data["climate"].entities if e.entity_id == W)
+    ent._last_cmd -= 200
+    hass.states.async_set(SEL, "Strong", {"options": opts})  # someone used the remote
+    await hass.async_block_till_done()
+    assert hass.states.get(W).attributes["fan_mode"] == "Strong"
+
+
+async def test_legacy_fan_keep_migrates_to_switch(hass):
+    from pytest_homeassistant_custom_component.common import mock_restore_cache
+    from homeassistant.core import State
+    mock_restore_cache(hass, [State(W, "heat", {"temperature": 70, "fan_mode": "auto", "fan_modes": ["on", "auto"]})])
+    hass.config.units = US_CUSTOMARY_SYSTEM
+    unit = FakeUnit()
+
+    async def plat(hass, config, add, discovery_info=None):
+        add([unit])
+    mock_platform(hass, "fakeunit.climate", MockPlatform(async_setup_platform=plat))
+    assert await async_setup_component(hass, "climate", {"climate": {"platform": "fakeunit"}})
+    hass.states.async_set(SENSOR, "75", {"unit_of_measurement": "°F", "device_class": "temperature"})
+    entry = MockConfigEntry(domain=DOMAIN, data={"name": "Master Bedroom", "unit_entity": UNIT, "sensor_entity": SENSOR},
+                            options={}, unique_id=UNIT)
+    entry.add_to_hass(hass)
+    # entity ids must match the restore cache
+    from homeassistant.helpers import entity_registry as er
+    er.async_get(hass).async_get_or_create("climate", DOMAIN, entry.entry_id, suggested_object_id="master_bedroom", config_entry=entry)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    st = hass.states.get(W)
+    assert st.state == "heat" and st.attributes["fan_mode"] == "low"
+    assert hass.states.get(KEEP).state == "off"
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=15)); await hass.async_block_till_done()
+    assert unit.hvac_mode == "off"      # room 75 > 70, fan keep off -> unit off when idle

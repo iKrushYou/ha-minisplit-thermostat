@@ -13,7 +13,7 @@ from homeassistant.helpers import selector
 from .const import (
     CONF_AWAY_HIGH, CONF_AWAY_LOW, CONF_BAND, CONF_COOL_DRIVE, CONF_FREEZE_OFF,
     CONF_FREEZE_ON, CONF_HEAT_DRIVE, CONF_MAX_TEMP, CONF_MIN_CYCLE, CONF_MIN_TEMP,
-    CONF_REMOTE_SYNC, CONF_SENSOR, CONF_UNIT, DEFAULTS, DOMAIN,
+    CONF_FAN_SELECT, CONF_REMOTE_SYNC, CONF_SENSOR, CONF_UNIT, DEFAULTS, DOMAIN,
 )
 
 
@@ -26,8 +26,12 @@ def _num(lo, hi, step=1.0, unit=None):
 
 def _tuning_schema(cur: dict[str, Any]) -> vol.Schema:
     g = lambda k: cur.get(k, DEFAULTS[k])  # noqa: E731
+    fan_sel = {"suggested_value": cur.get(CONF_FAN_SELECT)} if cur.get(CONF_FAN_SELECT) else {}
     return vol.Schema(
         {
+            vol.Optional(CONF_FAN_SELECT, description=fan_sel): selector.EntitySelector(
+                selector.EntitySelectorConfig(domain="select")
+            ),
             vol.Required(CONF_HEAT_DRIVE, default=g(CONF_HEAT_DRIVE)): _num(50, 95),
             vol.Required(CONF_COOL_DRIVE, default=g(CONF_COOL_DRIVE)): _num(55, 90),
             vol.Required(CONF_BAND, default=g(CONF_BAND)): _num(0, 5, 0.5),

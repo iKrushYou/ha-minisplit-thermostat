@@ -2,8 +2,10 @@
 
 The wrapper owns the room target. It never hands that target to the unit: it reads the
 room sensor and switches the unit between full heat (setpoint heat_drive), full cool
-(setpoint cool_drive) and idle (fan only when fan mode is "on", otherwise off), with a
-hysteresis band and a minimum time between switches.
+(setpoint cool_drive) and idle (fan only while the Fan keep switch is on, otherwise
+off), with a hysteresis band and a minimum time between switches. Fan mode is the
+unit's fan speed, taken from a fan-speed select entity if one is set, else from the
+unit's own fan modes.
 """
 from __future__ import annotations
 
@@ -42,8 +44,8 @@ from homeassistant.helpers.restore_state import RestoreEntity
 from .const import (
     CONF_AWAY_HIGH, CONF_AWAY_LOW, CONF_BAND, CONF_COOL_DRIVE, CONF_FREEZE_OFF,
     CONF_FREEZE_ON, CONF_HEAT_DRIVE, CONF_MAX_TEMP, CONF_MIN_CYCLE, CONF_MIN_TEMP,
-    CONF_REMOTE_SYNC, CONF_SENSOR, CONF_UNIT, DEFAULT_HIGH, DEFAULT_LOW, DEFAULT_TARGET,
-    DEFAULTS, DOMAIN, FAN_AUTO, FAN_KEEP, OWN_CHANGE_WINDOW_S, PRESET_AWAY, PRESET_NONE,
+    CONF_FAN_SELECT, CONF_REMOTE_SYNC, CONF_SENSOR, CONF_UNIT, DEFAULT_HIGH, DEFAULT_LOW,
+    DEFAULT_TARGET, DEFAULTS, DOMAIN, LEGACY_FAN_MODES, OWN_CHANGE_WINDOW_S, PRESET_AWAY, PRESET_NONE,
     RECENT_MODE_CHANGE_S, SETPOINT_DELAY_S, TICK_INTERVAL_S,
 )
 
@@ -72,7 +74,6 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
     _attr_translation_key = "minisplit"
     _attr_should_poll = False
     _attr_hvac_modes = MODES
-    _attr_fan_modes = [FAN_KEEP, FAN_AUTO]
     _attr_preset_modes = [PRESET_NONE, PRESET_AWAY]
     _attr_target_temperature_step = 1.0
     _attr_supported_features = (
@@ -99,6 +100,8 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
         self._away_low = float(opts[CONF_AWAY_LOW])
         self._away_high = float(opts[CONF_AWAY_HIGH])
         self._remote_sync = bool(opts[CONF_REMOTE_SYNC])
+        self._fan_select: str | None = opts.get(CONF_FAN_SELECT) or None
+        self._shared = entry.runtime_data
         self._attr_min_temp = float(opts[CONF_MIN_TEMP])
         self._attr_max_temp = float(opts[CONF_MAX_TEMP])
         self._attr_unique_id = entry.entry_id
@@ -114,7 +117,7 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
         self._attr_target_temperature = DEFAULT_TARGET
         self._attr_target_temperature_low = DEFAULT_LOW
         self._attr_target_temperature_high = DEFAULT_HIGH
-        self._attr_fan_mode = FAN_KEEP
+        self._attr_fan_mode: str | None = None
         self._attr_preset_mode = PRESET_NONE
         self._pre_away: dict[str, Any] | None = None
         # Mode and target from just before the last mode change, and when it changed.
@@ -156,7 +159,10 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
             ):
                 if (v := _f(a.get(attr))) is not None:
                     setattr(self, name, v)
-            if a.get("fan_mode") in self._attr_fan_modes:
+            if a.get("fan_modes") == LEGACY_FAN_MODES and a.get("fan_mode") in LEGACY_FAN_MODES:
+                # 0.1.x kept fan keep in the fan mode: hand it to the switch.
+                self._shared.legacy_fan_keep = a["fan_mode"] == "on"
+            elif a.get("fan_mode") in self.fan_modes:
                 self._attr_fan_mode = a["fan_mode"]
             if a.get("preset_mode") in self._attr_preset_modes:
                 self._attr_preset_mode = a["preset_mode"]
@@ -171,6 +177,9 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
                 if self._attr_min_temp <= t <= self._attr_max_temp:
                     self._attr_target_temperature = t
 
+        if self._attr_fan_mode is None:
+            self._attr_fan_mode = self._unit_speed()
+
         self._room_t = self._read_sensor()
         unit = self.hass.states.get(self._unit)
         if unit is not None:
@@ -184,6 +193,13 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
         self.async_on_remove(
             async_track_state_change_event(self.hass, [self._unit], self._on_unit)
         )
+        if self._fan_select:
+            self.async_on_remove(
+                async_track_state_change_event(
+                    self.hass, [self._fan_select], self._on_speed
+                )
+            )
+        self.async_on_remove(self._shared.listen(self._on_fan_keep))
         self.async_on_remove(
             async_track_time_interval(
                 self.hass, self._on_tick, timedelta(seconds=TICK_INTERVAL_S)
@@ -193,6 +209,21 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
         self.async_on_remove(async_call_later(self.hass, 10, self._on_tick))
 
     # ---------------------------------------------------------------- properties
+    @property
+    def fan_modes(self) -> list[str]:
+        if self._fan_select:
+            s = self.hass.states.get(self._fan_select)
+            return list(s.attributes.get("options") or []) if s else []
+        s = self.hass.states.get(self._unit)
+        return list(s.attributes.get("fan_modes") or []) if s else []
+
+    def _unit_speed(self) -> str | None:
+        if self._fan_select:
+            s = self.hass.states.get(self._fan_select)
+            return s.state if s and s.state not in (STATE_UNAVAILABLE, STATE_UNKNOWN) else None
+        s = self.hass.states.get(self._unit)
+        return s.attributes.get("fan_mode") if s else None
+
     @property
     def current_temperature(self) -> float | None:
         return self._room_t
@@ -224,6 +255,8 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
             "unit_mode": unit.state if unit else None,
             "unit_setpoint": unit.attributes.get(ATTR_TEMPERATURE) if unit else None,
             "freeze_guard": self._freeze,
+            "fan_keep": self._shared.fan_keep,
+            "unit_fan_speed": self._unit_speed(),
             "last_decision": self._decision,
             "pre_away": self._pre_away,
             "pre_away_mode": (self._pre_away or {}).get("hvac_mode"),
@@ -271,11 +304,52 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
         await self._control(user=True)
 
     async def async_set_fan_mode(self, fan_mode: str) -> None:
-        if fan_mode not in self._attr_fan_modes:
+        if fan_mode not in self.fan_modes:
             raise ValueError(f"Unsupported fan mode {fan_mode}")
         self._attr_fan_mode = fan_mode
         self.async_write_ha_state()
-        await self._control(user=True)
+        unit = self.hass.states.get(self._unit)
+        if unit is not None and unit.state not in ("off", STATE_UNAVAILABLE, STATE_UNKNOWN):
+            await self._push_speed()
+
+    async def _push_speed(self) -> None:
+        """Set the unit's fan speed to the chosen fan mode, if it differs."""
+        want = self._attr_fan_mode
+        if want is None or want == self._unit_speed():
+            return
+        self._last_cmd = time.monotonic()
+        if self._fan_select:
+            await self.hass.services.async_call(
+                "select", "select_option",
+                {ATTR_ENTITY_ID: self._fan_select, "option": want}, blocking=True,
+            )
+        else:
+            await self.hass.services.async_call(
+                "climate", "set_fan_mode",
+                {ATTR_ENTITY_ID: self._unit, "fan_mode": want}, blocking=True,
+            )
+
+    @callback
+    def _on_fan_keep(self) -> None:
+        self.async_write_ha_state()
+        self.hass.async_create_task(self._control(user=True))
+
+    @callback
+    def _on_speed(self, event: Event[EventStateChangedData]) -> None:
+        old: State | None = event.data["old_state"]
+        new: State | None = event.data["new_state"]
+        if (
+            self._remote_sync
+            and old is not None
+            and new is not None
+            and new.state != old.state
+            and new.state in self.fan_modes
+            and old.state not in (STATE_UNAVAILABLE, STATE_UNKNOWN)
+            and time.monotonic() - self._last_cmd >= OWN_CHANGE_WINDOW_S
+        ):
+            # Speed changed with the remote or the unit's app: follow it.
+            self._attr_fan_mode = new.state
+        self.async_write_ha_state()
 
     async def async_set_preset_mode(self, preset_mode: str) -> None:
         if preset_mode == self._attr_preset_mode:
@@ -379,7 +453,7 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
     def _want(self, umode: str) -> str:
         """What the unit should be doing now."""
         mode, t, band = self._attr_hvac_mode, self._room_t, self._band
-        idle = "fan_only" if self._attr_fan_mode == FAN_KEEP else "off"
+        idle = "fan_only" if self._shared.fan_keep else "off"
         if t is None:
             return "off" if mode == HVACMode.OFF else umode
         self._freeze = mode != HVACMode.HEAT and (
@@ -459,7 +533,7 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
                 "climate", "set_hvac_mode",
                 {ATTR_ENTITY_ID: self._unit, ATTR_HVAC_MODE: want}, blocking=True,
             )
-            if want in ("heat", "cool"):
+            if want != "off":
                 self._cancel_push()
                 self._push_unsub = async_call_later(
                     self.hass, SETPOINT_DELAY_S, self._push_drive
@@ -483,7 +557,10 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
     async def _push_drive(self, _now: Any = None) -> None:
         self._push_unsub = None
         unit = self.hass.states.get(self._unit)
-        if unit is None or unit.state not in ("heat", "cool"):
+        if unit is None or unit.state in ("off", STATE_UNAVAILABLE, STATE_UNKNOWN):
+            return
+        await self._push_speed()
+        if unit.state not in ("heat", "cool"):
             return
         drive = self._heat_drive if unit.state == "heat" else self._cool_drive
         if _f(unit.attributes.get(ATTR_TEMPERATURE)) != drive:

@@ -13,6 +13,7 @@
       "tuning": {
         "title": "Tuning",
         "data": {
+          "fan_speed_select": "Fan speed select (optional; otherwise the unit's own fan modes)",
           "heat_drive": "Unit setpoint when heating",
           "cool_drive": "Unit setpoint when cooling",
           "band": "Hysteresis band (degrees before turning on)",
@@ -42,6 +43,7 @@
       "init": {
         "title": "Tuning",
         "data": {
+          "fan_speed_select": "Fan speed select (optional; otherwise the unit's own fan modes)",
           "heat_drive": "Unit setpoint when heating",
           "cool_drive": "Unit setpoint when cooling",
           "band": "Hysteresis band (degrees before turning on)",
@@ -67,12 +69,6 @@
     "climate": {
       "minisplit": {
         "state_attributes": {
-          "fan_mode": {
-            "state": {
-              "on": "Fan keep (run fan when idle)",
-              "auto": "Auto (unit off when idle)"
-            }
-          },
           "preset_mode": {
             "state": {
               "none": "Home",
@@ -80,6 +76,11 @@
             }
           }
         }
+      }
+    },
+    "switch": {
+      "fan_keep": {
+        "name": "Fan keep"
       }
     }
   }

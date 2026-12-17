@@ -15,6 +15,7 @@ CONF_AWAY_HIGH = "away_high"
 CONF_MIN_TEMP = "min_temp"
 CONF_MAX_TEMP = "max_temp"
 CONF_REMOTE_SYNC = "remote_sync"
+CONF_FAN_SELECT = "fan_speed_select"
 
 DEFAULTS = {
     CONF_HEAT_DRIVE: 88.0,
@@ -34,10 +35,9 @@ DEFAULT_TARGET = 68.0
 DEFAULT_LOW = 66.0
 DEFAULT_HIGH = 74.0
 
-# Fan modes of the wrapper: "on" = keep the unit's fan running while idle (fan keep),
-# "auto" = turn the unit off while idle.
-FAN_KEEP = "on"
-FAN_AUTO = "auto"
+# Fan modes of 0.1.0/0.1.1 ("on" = fan keep, "auto" = off when idle). Kept only to
+# migrate a restored state to the Fan keep switch.
+LEGACY_FAN_MODES = ["on", "auto"]
 
 PRESET_NONE = "none"
 PRESET_AWAY = "away"
