@@ -82,6 +82,13 @@
               "none": "Home",
               "away": "Away"
             }
+          },
+          "swing_mode": {
+            "name": "Fan keep",
+            "state": {
+              "on": "On (fan runs when idle)",
+              "off": "Off (unit off when idle)"
+            }
           }
         }
       }

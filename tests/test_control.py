@@ -359,3 +359,15 @@ async def test_fan_speed_adopted_when_unit_loads_late(hass, setup):
     ent._attr_fan_mode = None           # as after a start where the unit wasn't loaded yet
     later(hass, 61); await hass.async_block_till_done()
     assert hass.states.get(W).attributes["fan_mode"] == "Low"
+
+
+async def test_fan_keep_as_swing_mode(hass, setup):
+    unit, _ = setup
+    st = hass.states.get(W)
+    assert st.attributes["swing_modes"] == ["on", "off"] and st.attributes["swing_mode"] == "on"
+    await svc(hass, "set_temperature", temperature=68, hvac_mode="heat")   # room 70: idle
+    await svc(hass, "set_swing_mode", swing_mode="off")
+    assert hass.states.get(KEEP).state == "off" and unit.hvac_mode == "off"
+    await hass.services.async_call("switch", "turn_on", {"entity_id": KEEP}, blocking=True)
+    await hass.async_block_till_done()
+    assert hass.states.get(W).attributes["swing_mode"] == "on" and unit.hvac_mode == "fan_only"

@@ -77,12 +77,17 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
     _attr_should_poll = False
     _attr_hvac_modes = MODES
     _attr_preset_modes = [PRESET_NONE, PRESET_AWAY]
+    # The climate pop-up has no slot for an extra on/off, so Fan keep is also offered
+    # as the swing mode (labelled "Fan keep" by the translations). It mirrors the
+    # Fan keep switch.
+    _attr_swing_modes = ["on", "off"]
     _attr_target_temperature_step = 1.0
     _attr_supported_features = (
         ClimateEntityFeature.TARGET_TEMPERATURE
         | ClimateEntityFeature.TARGET_TEMPERATURE_RANGE
         | ClimateEntityFeature.FAN_MODE
         | ClimateEntityFeature.PRESET_MODE
+        | ClimateEntityFeature.SWING_MODE
         | ClimateEntityFeature.TURN_ON
         | ClimateEntityFeature.TURN_OFF
     )
@@ -266,6 +271,15 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
             return s.state if s and s.state not in (STATE_UNAVAILABLE, STATE_UNKNOWN) else None
         s = self.hass.states.get(self._unit)
         return s.attributes.get("fan_mode") if s else None
+
+    @property
+    def swing_mode(self) -> str:
+        return "on" if self._shared.fan_keep else "off"
+
+    async def async_set_swing_mode(self, swing_mode: str) -> None:
+        if swing_mode not in self._attr_swing_modes:
+            raise ValueError(f"Unsupported fan keep value {swing_mode}")
+        self._shared.set_fan_keep(swing_mode == "on")
 
     @property
     def current_temperature(self) -> float | None:
