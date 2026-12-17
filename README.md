@@ -11,7 +11,10 @@ The unit never gets your room target. The wrapper runs it at **full heat** or **
   - It turns on once the room is `band` degrees past the target.
   - It goes idle as soon as the room reaches the target.
   - It waits a minimum time between switches.
-- **Fan mode = fan speed:** the unit's fan speeds, from a fan-speed `select` entity if you set one (e.g. a Tuya 8-speed select), otherwise from the unit's own fan modes. The speed is applied whenever the unit runs, and a speed changed with the remote is followed.
+- **Fan mode = fan speed:** the unit's fan speeds, from a fan-speed `select` entity if you set one (e.g. a Tuya 8-speed select), otherwise from the unit's own fan modes.
+  - The list shown is set under Configure, one `Shown=Unit speed` per line (default `Auto=Auto`, `Low=Low`, `Medium=Medium`, `High=High`; e.g. `High=Strong`). Leave it empty to show all of the unit's speeds.
+  - A unit speed that isn't in the list (set with the remote) shows as the nearest listed speed, slowest to fastest, with ties going to the slower one.
+  - The speed is applied whenever the unit runs, and a speed changed with the remote is followed.
 - **Fan keep switch:** `switch.<name>_fan_keep`. On runs the unit's fan while idle, off turns the unit off while idle.
 - **Away preset:** holds the room between two limits (default 50–85 °F). Switching back to `none` restores your previous mode, target and range (saved in the `pre_away_*` attributes, kept across restarts). It also works from a scene that sets `heat_cool` and then `away`.
 - **Freeze guard:** in every mode except Heat (Off included), it heats when the room drops below 45 °F and stops at 50 °F.

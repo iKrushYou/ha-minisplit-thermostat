@@ -16,6 +16,7 @@ CONF_MIN_TEMP = "min_temp"
 CONF_MAX_TEMP = "max_temp"
 CONF_REMOTE_SYNC = "remote_sync"
 CONF_FAN_SELECT = "fan_speed_select"
+CONF_SPEED_MAP = "speed_map"
 
 DEFAULTS = {
     CONF_HEAT_DRIVE: 88.0,
@@ -29,6 +30,8 @@ DEFAULTS = {
     CONF_MIN_TEMP: 45.0,
     CONF_MAX_TEMP: 80.0,
     CONF_REMOTE_SYNC: True,
+    # Shown fan speed = unit fan speed, one per line. Empty shows the unit's own list.
+    CONF_SPEED_MAP: "Auto=Auto\nLow=Low\nMedium=Medium\nHigh=High",
 }
 
 DEFAULT_TARGET = 68.0

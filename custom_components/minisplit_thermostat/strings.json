@@ -14,6 +14,7 @@
         "title": "Tuning",
         "data": {
           "fan_speed_select": "Fan speed select (optional; otherwise the unit's own fan modes)",
+          "speed_map": "Fan speeds shown (Shown=Unit speed, one per line)",
           "heat_drive": "Unit setpoint when heating",
           "cool_drive": "Unit setpoint when cooling",
           "band": "Hysteresis band (degrees before turning on)",
@@ -25,14 +26,17 @@
           "min_temp": "Lowest settable target",
           "max_temp": "Highest settable target",
           "remote_sync": "Copy changes made with the remote"
-        }
+        },
+        "description": "Fan speeds: one per line as Shown=Unit speed (e.g. High=Strong). Leave empty to show all of the unit's speeds. This unit's speeds: {speeds}."
       }
     },
     "error": {
       "same_entity": "The sensor and the unit must be different entities.",
       "freeze_order": "The stop temperature must be above the start temperature.",
       "away_order": "The away upper limit must be above the lower limit.",
-      "range_order": "The highest target must be above the lowest."
+      "range_order": "The highest target must be above the lowest.",
+      "speed_map_format": "Fan speed list: {problem}. Use one Shown=Unit speed per line.",
+      "speed_map_unknown": "The unit has no fan speed named: {problem}. It has: {speeds}."
     },
     "abort": {
       "already_configured": "That mini-split is already wrapped."
@@ -44,6 +48,7 @@
         "title": "Tuning",
         "data": {
           "fan_speed_select": "Fan speed select (optional; otherwise the unit's own fan modes)",
+          "speed_map": "Fan speeds shown (Shown=Unit speed, one per line)",
           "heat_drive": "Unit setpoint when heating",
           "cool_drive": "Unit setpoint when cooling",
           "band": "Hysteresis band (degrees before turning on)",
@@ -55,14 +60,17 @@
           "min_temp": "Lowest settable target",
           "max_temp": "Highest settable target",
           "remote_sync": "Copy changes made with the remote"
-        }
+        },
+        "description": "Fan speeds: one per line as Shown=Unit speed (e.g. High=Strong). Leave empty to show all of the unit's speeds. This unit's speeds: {speeds}."
       }
     },
     "error": {
       "same_entity": "The sensor and the unit must be different entities.",
       "freeze_order": "The stop temperature must be above the start temperature.",
       "away_order": "The away upper limit must be above the lower limit.",
-      "range_order": "The highest target must be above the lowest."
+      "range_order": "The highest target must be above the lowest.",
+      "speed_map_format": "Fan speed list: {problem}. Use one Shown=Unit speed per line.",
+      "speed_map_unknown": "The unit has no fan speed named: {problem}. It has: {speeds}."
     }
   },
   "entity": {

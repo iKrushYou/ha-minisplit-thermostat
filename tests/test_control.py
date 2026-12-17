@@ -90,8 +90,8 @@ async def test_setup_takes_unit_mode(hass, setup):
     st = hass.states.get(W)
     assert st.state == "fan_only"
     assert st.attributes["current_temperature"] == 70
-    assert st.attributes["fan_modes"] == ["auto", "low", "medium", "high", "top"]
-    assert st.attributes["fan_mode"] == "low"
+    assert st.attributes["fan_modes"] == ["Auto", "Low", "Medium", "High"]   # default mapping
+    assert st.attributes["fan_mode"] == "Low"
     assert hass.states.get(KEEP).state == "on"
     assert st.attributes["preset_modes"] == ["none", "away"]
 
@@ -237,40 +237,92 @@ async def test_mode_change_while_away_leaves_away(hass, setup):
 
 async def test_fan_speed_from_unit_fan_modes(hass, setup):
     unit, _ = setup
-    await svc(hass, "set_fan_mode", fan_mode="high")       # unit is in fan_only: applies now
+    await svc(hass, "set_fan_mode", fan_mode="High")       # unit is in fan_only: applies now
     assert unit.fan_mode == "high"
     await svc(hass, "set_hvac_mode", hvac_mode="off")
-    await svc(hass, "set_fan_mode", fan_mode="top")         # unit off: remembered only
+    await svc(hass, "set_fan_mode", fan_mode="Medium")      # unit off: remembered only
     assert unit.fan_mode == "high"
     await room(hass, 66)
     await svc(hass, "set_temperature", temperature=70, hvac_mode="heat")
     later(hass, 6); await hass.async_block_till_done()
-    assert unit.hvac_mode == "heat" and unit.fan_mode == "top"
+    assert unit.hvac_mode == "heat" and unit.fan_mode == "medium"
 
 
-async def test_fan_speed_select_and_remote(hass, setup):
-    unit, entry = setup
-    SEL = "select.ac_fan_speed"
-    opts = ["Auto", "High", "Low", "Medium", "Mid-High", "Mid-Low", "Mute", "Strong"]  # as the select lists them
-    ordered = ["Auto", "Mute", "Low", "Mid-Low", "Medium", "Mid-High", "High", "Strong"]
+SEL = "select.ac_fan_speed"
+RAW = ["Auto", "High", "Low", "Medium", "Mid-High", "Mid-Low", "Mute", "Strong"]  # as the select lists them
+
+
+async def _use_select(hass, entry, **extra):
     calls = []
 
     async def select_option(call):
         calls.append(call.data["option"])
-        hass.states.async_set(SEL, call.data["option"], {"options": opts})
+        hass.states.async_set(SEL, call.data["option"], {"options": RAW})
     hass.services.async_register("select", "select_option", select_option)
-    hass.states.async_set(SEL, "Low", {"options": opts})
-    hass.config_entries.async_update_entry(entry, options={**entry.options, "fan_speed_select": SEL})
+    hass.states.async_set(SEL, "Low", {"options": RAW})
+    hass.config_entries.async_update_entry(entry, options={**entry.options, "fan_speed_select": SEL, **extra})
     await hass.async_block_till_done()                      # update listener reloads
-    st = hass.states.get(W)
-    assert st.attributes["fan_modes"] == ordered and st.attributes["fan_mode"] == "Low"
-    await svc(hass, "set_fan_mode", fan_mode="Mid-High")
-    assert calls == ["Mid-High"]
+    return calls
+
+
+async def _remote(hass, speed):
     ent = next(e for e in hass.data["climate"].entities if e.entity_id == W)
     ent._last_cmd -= 200
-    hass.states.async_set(SEL, "Strong", {"options": opts})  # someone used the remote
+    hass.states.async_set(SEL, speed, {"options": RAW})
     await hass.async_block_till_done()
-    assert hass.states.get(W).attributes["fan_mode"] == "Strong"
+    return hass.states.get(W).attributes["fan_mode"]
+
+
+async def test_select_with_default_mapping_and_reverse(hass, setup):
+    unit, entry = setup
+    calls = await _use_select(hass, entry)
+    st = hass.states.get(W)
+    assert st.attributes["fan_modes"] == ["Auto", "Low", "Medium", "High"] and st.attributes["fan_mode"] == "Low"
+    await svc(hass, "set_fan_mode", fan_mode="High")
+    assert calls == ["High"]
+    # remote picks unit speeds that aren't shown: nearest shown speed, ties to the slower
+    assert await _remote(hass, "Strong") == "High"
+    assert await _remote(hass, "Mid-High") == "Medium"
+    assert await _remote(hass, "Mid-Low") == "Low"
+    assert await _remote(hass, "Mute") == "Low"
+    assert await _remote(hass, "Auto") == "Auto"
+
+
+async def test_select_with_custom_mapping(hass, setup):
+    unit, entry = setup
+    calls = await _use_select(hass, entry, speed_map="Quiet=Mute\nLow=Low\nMedium=Mid-High\nMax=Strong")
+    st = hass.states.get(W)
+    assert st.attributes["fan_modes"] == ["Quiet", "Low", "Medium", "Max"]
+    await svc(hass, "set_fan_mode", fan_mode="Max")
+    await svc(hass, "set_fan_mode", fan_mode="Medium")
+    assert calls == ["Strong", "Mid-High"]
+    assert await _remote(hass, "High") == "Medium"       # between Mid-High and Strong: tie goes to the slower
+    assert hass.states.get(W).attributes["unit_fan_speed"] == "High"
+
+
+async def test_select_without_mapping_shows_all_speeds(hass, setup):
+    unit, entry = setup
+    calls = await _use_select(hass, entry, speed_map="")
+    st = hass.states.get(W)
+    assert st.attributes["fan_modes"] == ["Auto", "Mute", "Low", "Mid-Low", "Medium", "Mid-High", "High", "Strong"]
+    await svc(hass, "set_fan_mode", fan_mode="Mid-High")
+    assert calls == ["Mid-High"]
+    assert await _remote(hass, "Strong") == "Strong"
+
+
+async def test_options_validate_speed_map(hass, setup):
+    unit, entry = setup
+    base = {"heat_drive": 88, "cool_drive": 61, "band": 1, "min_cycle_minutes": 10, "freeze_on": 45, "freeze_off": 50,
+            "away_low": 50, "away_high": 85, "min_temp": 45, "max_temp": 80, "remote_sync": True}
+    r = await hass.config_entries.options.async_init(entry.entry_id)
+    r = await hass.config_entries.options.async_configure(r["flow_id"], {**base, "speed_map": "Low=Low\nHigh=Strong"})
+    assert r["errors"] == {"speed_map": "speed_map_unknown"}     # the unit has no "Strong"
+    r = await hass.config_entries.options.async_configure(r["flow_id"], {**base, "speed_map": "Low Low"})
+    assert r["errors"] == {"speed_map": "speed_map_format"}
+    r = await hass.config_entries.options.async_configure(r["flow_id"], {**base, "speed_map": "Low=low\nMax=top"})
+    assert r["type"] == "create_entry"
+    await hass.async_block_till_done()
+    assert hass.states.get(W).attributes["fan_modes"] == ["Low", "Max"]
 
 
 async def test_legacy_fan_keep_migrates_to_switch(hass):
@@ -294,7 +346,7 @@ async def test_legacy_fan_keep_migrates_to_switch(hass):
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
     st = hass.states.get(W)
-    assert st.state == "heat" and st.attributes["fan_mode"] == "low"
+    assert st.state == "heat" and st.attributes["fan_mode"] == "Low"
     assert hass.states.get(KEEP).state == "off"
     async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=15)); await hass.async_block_till_done()
     assert unit.hvac_mode == "off"      # room 75 > 70, fan keep off -> unit off when idle
@@ -306,4 +358,4 @@ async def test_fan_speed_adopted_when_unit_loads_late(hass, setup):
     ent = next(e for e in hass.data["climate"].entities if e.entity_id == W)
     ent._attr_fan_mode = None           # as after a start where the unit wasn't loaded yet
     later(hass, 61); await hass.async_block_till_done()
-    assert hass.states.get(W).attributes["fan_mode"] == "low"
+    assert hass.states.get(W).attributes["fan_mode"] == "Low"

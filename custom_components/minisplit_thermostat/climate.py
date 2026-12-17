@@ -44,10 +44,12 @@ from homeassistant.helpers.restore_state import RestoreEntity
 from .const import (
     CONF_AWAY_HIGH, CONF_AWAY_LOW, CONF_BAND, CONF_COOL_DRIVE, CONF_FREEZE_OFF,
     CONF_FREEZE_ON, CONF_HEAT_DRIVE, CONF_MAX_TEMP, CONF_MIN_CYCLE, CONF_MIN_TEMP,
-    CONF_FAN_SELECT, CONF_REMOTE_SYNC, CONF_SENSOR, CONF_UNIT, DEFAULT_HIGH, DEFAULT_LOW,
+    CONF_FAN_SELECT, CONF_REMOTE_SYNC, CONF_SPEED_MAP, CONF_SENSOR, CONF_UNIT, DEFAULT_HIGH, DEFAULT_LOW,
     DEFAULT_TARGET, DEFAULTS, DOMAIN, LEGACY_FAN_MODES, OWN_CHANGE_WINDOW_S, PRESET_AWAY, PRESET_NONE,
     RECENT_MODE_CHANGE_S, SETPOINT_DELAY_S, TICK_INTERVAL_S,
 )
+
+from .speed import nearest_shown, parse_speed_map, resolve, speed_order
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -59,21 +61,6 @@ async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
     async_add_entities([MiniSplitThermostat(hass, entry)])
-
-
-_SPEED_RANK = [
-    "auto", "silent", "quiet", "mute", "sleep", "lowest", "low", "mid-low", "middle-low",
-    "medium-low", "mid", "middle", "medium", "mid-high", "middle-high", "medium-high",
-    "high", "highest", "strong", "top", "turbo", "max", "full",
-]
-
-
-def _speed_order(modes: list[str]) -> list[str]:
-    """Sort fan speeds slowest to fastest when their names are known (selects often
-    list them alphabetically); unknown names keep their place after the known ones."""
-    rank = {name: i for i, name in enumerate(_SPEED_RANK)}
-    known = sorted((m for m in modes if m.lower() in rank), key=lambda m: rank[m.lower()])
-    return known + [m for m in modes if m.lower() not in rank]
 
 
 def _f(value: Any) -> float | None:
@@ -116,6 +103,11 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
         self._away_high = float(opts[CONF_AWAY_HIGH])
         self._remote_sync = bool(opts[CONF_REMOTE_SYNC])
         self._fan_select: str | None = opts.get(CONF_FAN_SELECT) or None
+        try:
+            self._speed_map = parse_speed_map(opts[CONF_SPEED_MAP])
+        except ValueError as err:
+            _LOGGER.error("Ignoring the fan speed mapping: %s", err)
+            self._speed_map = []
         self._shared = entry.runtime_data
         self._attr_min_temp = float(opts[CONF_MIN_TEMP])
         self._attr_max_temp = float(opts[CONF_MAX_TEMP])
@@ -233,17 +225,42 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
         self.async_on_remove(async_call_later(self.hass, 10, self._on_tick))
 
     # ---------------------------------------------------------------- properties
-    @property
-    def fan_modes(self) -> list[str]:
+    def _raw_modes(self) -> list[str]:
+        """The unit's own fan speeds, slowest to fastest."""
         if self._fan_select:
             s = self.hass.states.get(self._fan_select)
             modes = list(s.attributes.get("options") or []) if s else []
         else:
             s = self.hass.states.get(self._unit)
             modes = list(s.attributes.get("fan_modes") or []) if s else []
-        return _speed_order(modes)
+        return speed_order(modes)
+
+    @property
+    def fan_modes(self) -> list[str]:
+        raw = self._raw_modes()
+        if not self._speed_map:
+            return raw
+        if not raw:  # not loaded yet
+            return [shown for shown, _ in self._speed_map]
+        return [shown for shown, unit in self._speed_map if resolve(unit, raw)]
+
+    def _to_raw(self, shown: str) -> str | None:
+        raw = self._raw_modes()
+        if not self._speed_map:
+            return resolve(shown, raw) or shown
+        unit = next((u for s, u in self._speed_map if s == shown), None)
+        return resolve(unit, raw) if unit else None
+
+    def _to_shown(self, raw: str | None) -> str | None:
+        if raw is None or not self._speed_map:
+            return raw
+        return nearest_shown(raw, self._speed_map, self._raw_modes())
 
     def _unit_speed(self) -> str | None:
+        """The unit's current speed, as shown (mapped)."""
+        return self._to_shown(self._raw_speed())
+
+    def _raw_speed(self) -> str | None:
         if self._fan_select:
             s = self.hass.states.get(self._fan_select)
             return s.state if s and s.state not in (STATE_UNAVAILABLE, STATE_UNKNOWN) else None
@@ -282,7 +299,7 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
             "unit_setpoint": unit.attributes.get(ATTR_TEMPERATURE) if unit else None,
             "freeze_guard": self._freeze,
             "fan_keep": self._shared.fan_keep,
-            "unit_fan_speed": self._unit_speed(),
+            "unit_fan_speed": self._raw_speed(),
             "last_decision": self._decision,
             "pre_away": self._pre_away,
             "pre_away_mode": (self._pre_away or {}).get("hvac_mode"),
@@ -340,8 +357,10 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
 
     async def _push_speed(self) -> None:
         """Set the unit's fan speed to the chosen fan mode, if it differs."""
-        want = self._attr_fan_mode
-        if want is None or want == self._unit_speed():
+        if self._attr_fan_mode is None:
+            return
+        want = self._to_raw(self._attr_fan_mode)
+        if want is None or want == self._raw_speed():
             return
         self._last_cmd = time.monotonic()
         if self._fan_select:
@@ -369,12 +388,13 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
             and old is not None
             and new is not None
             and new.state != old.state
-            and new.state in self.fan_modes
             and old.state not in (STATE_UNAVAILABLE, STATE_UNKNOWN)
             and time.monotonic() - self._last_cmd >= OWN_CHANGE_WINDOW_S
+            and (shown := self._to_shown(new.state)) is not None
         ):
-            # Speed changed with the remote or the unit's app: follow it.
-            self._attr_fan_mode = new.state
+            # Speed changed with the remote or the unit's app: follow it (the nearest
+            # shown speed when that unit speed isn't mapped).
+            self._attr_fan_mode = shown
         self.async_write_ha_state()
 
     async def async_set_preset_mode(self, preset_mode: str) -> None:

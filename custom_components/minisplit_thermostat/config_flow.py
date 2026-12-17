@@ -7,14 +7,16 @@ import voluptuous as vol
 
 from homeassistant.config_entries import ConfigEntry, ConfigFlow, OptionsFlow
 from homeassistant.const import CONF_NAME
-from homeassistant.core import callback
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import selector
 
 from .const import (
     CONF_AWAY_HIGH, CONF_AWAY_LOW, CONF_BAND, CONF_COOL_DRIVE, CONF_FREEZE_OFF,
     CONF_FREEZE_ON, CONF_HEAT_DRIVE, CONF_MAX_TEMP, CONF_MIN_CYCLE, CONF_MIN_TEMP,
-    CONF_FAN_SELECT, CONF_REMOTE_SYNC, CONF_SENSOR, CONF_UNIT, DEFAULTS, DOMAIN,
+    CONF_FAN_SELECT, CONF_REMOTE_SYNC, CONF_SENSOR, CONF_SPEED_MAP, CONF_UNIT, DEFAULTS,
+    DOMAIN,
 )
+from .speed import parse_speed_map, resolve
 
 
 def _num(lo, hi, step=1.0, unit=None):
@@ -32,6 +34,9 @@ def _tuning_schema(cur: dict[str, Any]) -> vol.Schema:
             vol.Optional(CONF_FAN_SELECT, description=fan_sel): selector.EntitySelector(
                 selector.EntitySelectorConfig(domain="select")
             ),
+            vol.Optional(
+                CONF_SPEED_MAP, description={"suggested_value": g(CONF_SPEED_MAP)}
+            ): selector.TextSelector(selector.TextSelectorConfig(multiline=True)),
             vol.Required(CONF_HEAT_DRIVE, default=g(CONF_HEAT_DRIVE)): _num(50, 95),
             vol.Required(CONF_COOL_DRIVE, default=g(CONF_COOL_DRIVE)): _num(55, 90),
             vol.Required(CONF_BAND, default=g(CONF_BAND)): _num(0, 5, 0.5),
@@ -47,15 +52,40 @@ def _tuning_schema(cur: dict[str, Any]) -> vol.Schema:
     )
 
 
-def _check(data: dict[str, Any]) -> dict[str, str]:
-    errors = {}
+def _raw_speeds(hass: HomeAssistant, unit: str, fan_select: str | None) -> list[str]:
+    if fan_select:
+        s = hass.states.get(fan_select)
+        return list(s.attributes.get("options") or []) if s else []
+    s = hass.states.get(unit)
+    return list(s.attributes.get("fan_modes") or []) if s else []
+
+
+def _check(
+    hass: HomeAssistant, data: dict[str, Any], unit: str
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Validate the form; also store an empty speed map when the field was cleared."""
+    errors: dict[str, str] = {}
+    placeholders = {"speeds": "", "problem": ""}
+    data[CONF_SPEED_MAP] = data.get(CONF_SPEED_MAP, "") or ""
+    raw = _raw_speeds(hass, unit, data.get(CONF_FAN_SELECT))
+    placeholders["speeds"] = ", ".join(raw) or "none found"
+    try:
+        pairs = parse_speed_map(data[CONF_SPEED_MAP])
+    except ValueError as err:
+        errors[CONF_SPEED_MAP] = "speed_map_format"
+        placeholders["problem"] = str(err)
+    else:
+        missing = [u for _, u in pairs if raw and resolve(u, raw) is None]
+        if missing:
+            errors[CONF_SPEED_MAP] = "speed_map_unknown"
+            placeholders["problem"] = ", ".join(missing)
     if data[CONF_FREEZE_OFF] <= data[CONF_FREEZE_ON]:
         errors[CONF_FREEZE_OFF] = "freeze_order"
     if data[CONF_AWAY_HIGH] <= data[CONF_AWAY_LOW]:
         errors[CONF_AWAY_HIGH] = "away_order"
     if data[CONF_MAX_TEMP] <= data[CONF_MIN_TEMP]:
         errors[CONF_MAX_TEMP] = "range_order"
-    return errors
+    return errors, placeholders
 
 
 class MiniSplitThermostatConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -89,14 +119,16 @@ class MiniSplitThermostatConfigFlow(ConfigFlow, domain=DOMAIN):
 
     async def async_step_tuning(self, user_input=None):
         errors: dict[str, str] = {}
+        ph = {"speeds": ", ".join(_raw_speeds(self.hass, self._data[CONF_UNIT], None)), "problem": ""}
         if user_input is not None:
-            errors = _check(user_input)
+            errors, ph = _check(self.hass, user_input, self._data[CONF_UNIT])
             if not errors:
                 return self.async_create_entry(
                     title=self._data[CONF_NAME], data=self._data, options=user_input
                 )
         return self.async_show_form(
-            step_id="tuning", data_schema=_tuning_schema(user_input or {}), errors=errors
+            step_id="tuning", data_schema=_tuning_schema(user_input or {}), errors=errors,
+            description_placeholders=ph,
         )
 
     @staticmethod
@@ -108,9 +140,15 @@ class MiniSplitThermostatConfigFlow(ConfigFlow, domain=DOMAIN):
 class MiniSplitThermostatOptionsFlow(OptionsFlow):
     async def async_step_init(self, user_input=None):
         errors: dict[str, str] = {}
+        unit = self.config_entry.data[CONF_UNIT]
+        cur = dict(self.config_entry.options)
+        ph = {"speeds": ", ".join(_raw_speeds(self.hass, unit, cur.get(CONF_FAN_SELECT))), "problem": ""}
         if user_input is not None:
-            errors = _check(user_input)
+            errors, ph = _check(self.hass, user_input, unit)
             if not errors:
                 return self.async_create_entry(data=user_input)
-        cur = user_input or dict(self.config_entry.options)
-        return self.async_show_form(step_id="init", data_schema=_tuning_schema(cur), errors=errors)
+            cur = user_input
+        return self.async_show_form(
+            step_id="init", data_schema=_tuning_schema(cur), errors=errors,
+            description_placeholders=ph,
+        )
