@@ -48,3 +48,6 @@ OWN_CHANGE_WINDOW_S = 90
 # sent right after a mode change).
 SETPOINT_DELAY_S = 5
 TICK_INTERVAL_S = 60
+# Away within this many seconds of a switch to heat_cool (what an Away scene does
+# first) saves the mode from before that switch.
+RECENT_MODE_CHANGE_S = 5

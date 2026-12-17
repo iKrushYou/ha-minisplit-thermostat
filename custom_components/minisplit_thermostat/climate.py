@@ -44,7 +44,7 @@ from .const import (
     CONF_FREEZE_ON, CONF_HEAT_DRIVE, CONF_MAX_TEMP, CONF_MIN_CYCLE, CONF_MIN_TEMP,
     CONF_REMOTE_SYNC, CONF_SENSOR, CONF_UNIT, DEFAULT_HIGH, DEFAULT_LOW, DEFAULT_TARGET,
     DEFAULTS, DOMAIN, FAN_AUTO, FAN_KEEP, OWN_CHANGE_WINDOW_S, PRESET_AWAY, PRESET_NONE,
-    SETPOINT_DELAY_S, TICK_INTERVAL_S,
+    RECENT_MODE_CHANGE_S, SETPOINT_DELAY_S, TICK_INTERVAL_S,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -117,6 +117,11 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
         self._attr_fan_mode = FAN_KEEP
         self._attr_preset_mode = PRESET_NONE
         self._pre_away: dict[str, Any] | None = None
+        # Mode and target from just before the last mode change, and when it changed.
+        # A scene sets the mode first and the preset right after; Away uses these so it
+        # remembers what was set before the scene ran.
+        self._mode_before: tuple[str, float] | None = None
+        self._mode_changed_at = 0.0
 
         self._room_t: float | None = None
         self._freeze = False
@@ -221,19 +226,34 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
             "freeze_guard": self._freeze,
             "last_decision": self._decision,
             "pre_away": self._pre_away,
+            "pre_away_mode": (self._pre_away or {}).get("hvac_mode"),
+            "pre_away_target": (self._pre_away or {}).get("target"),
+            "pre_away_low": (self._pre_away or {}).get("low"),
+            "pre_away_high": (self._pre_away or {}).get("high"),
         }
 
     # ---------------------------------------------------------------- user commands
+    def _change_mode(self, hvac_mode: HVACMode) -> None:
+        if hvac_mode == self._attr_hvac_mode:
+            return
+        self._mode_before = (str(self._attr_hvac_mode), self._attr_target_temperature)
+        self._mode_changed_at = time.monotonic()
+        self._attr_hvac_mode = hvac_mode
+        if self._attr_preset_mode == PRESET_AWAY:
+            # Picking a mode while Away leaves Away; the saved state is dropped.
+            self._attr_preset_mode = PRESET_NONE
+            self._pre_away = None
+
     async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
         if hvac_mode not in MODES:
             raise ValueError(f"Unsupported mode {hvac_mode}")
-        self._attr_hvac_mode = hvac_mode
+        self._change_mode(HVACMode(hvac_mode))
         self.async_write_ha_state()
         await self._control(user=True)
 
     async def async_set_temperature(self, **kwargs: Any) -> None:
         if (mode := kwargs.get(ATTR_HVAC_MODE)) is not None:
-            self._attr_hvac_mode = HVACMode(mode)
+            self._change_mode(HVACMode(mode))
         lo, hi = self._attr_min_temp, self._attr_max_temp
         clamp = lambda v: max(lo, min(hi, float(v)))  # noqa: E731
         if (t := kwargs.get(ATTR_TEMPERATURE)) is not None:
@@ -261,8 +281,16 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
         if preset_mode == self._attr_preset_mode:
             return
         if preset_mode == PRESET_AWAY:
+            mode, target = str(self._attr_hvac_mode), self._attr_target_temperature
+            if (
+                self._mode_before is not None
+                and self._attr_hvac_mode == HVACMode.HEAT_COOL
+                and time.monotonic() - self._mode_changed_at < RECENT_MODE_CHANGE_S
+            ):
+                mode, target = self._mode_before
             self._pre_away = {
-                "hvac_mode": str(self._attr_hvac_mode),
+                "hvac_mode": mode,
+                "target": target,
                 "low": self._attr_target_temperature_low,
                 "high": self._attr_target_temperature_high,
             }
@@ -272,6 +300,8 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
         elif preset_mode == PRESET_NONE:
             if self._pre_away:
                 self._attr_hvac_mode = HVACMode(self._pre_away["hvac_mode"])
+                if (t := _f(self._pre_away.get("target"))) is not None:
+                    self._attr_target_temperature = t
                 self._attr_target_temperature_low = float(self._pre_away["low"])
                 self._attr_target_temperature_high = float(self._pre_away["high"])
             self._pre_away = None

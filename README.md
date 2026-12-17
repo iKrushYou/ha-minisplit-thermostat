@@ -14,7 +14,7 @@ The unit never gets your room target. The wrapper runs it at **full heat** or **
 - **Fan mode = "fan keep":**
   - `on` keeps the unit's fan running while idle.
   - `auto` turns the unit off while idle.
-- **Away preset:** holds the room between two limits (default 50–85 °F). Switching back to `none` restores your previous mode and range.
+- **Away preset:** holds the room between two limits (default 50–85 °F). Switching back to `none` restores your previous mode, target and range (saved in the `pre_away_*` attributes, kept across restarts). It also works from a scene that sets `heat_cool` and then `away`.
 - **Freeze guard:** in every mode except Heat (Off included), it heats when the room drops below 45 °F and stops at 50 °F.
 - **Remote sync:** a mode or setpoint change made with the unit's IR remote or app becomes the wrapper's new mode or target.
 - **Restart-safe:** targets, mode, fan mode and preset are restored after a restart.

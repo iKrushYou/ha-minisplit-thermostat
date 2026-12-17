@@ -193,3 +193,33 @@ async def test_options_flow_and_config_flow(hass, setup):
     r = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
     r = await hass.config_entries.flow.async_configure(r["flow_id"], {"name": "x", "unit_entity": UNIT, "sensor_entity": SENSOR})
     assert r["type"] == "abort" and r["reason"] == "already_configured"
+
+
+async def test_away_scene_sequence_restores_previous(hass, setup):
+    """A scene sets heat_cool and then Away; Home must bring back Heat 70."""
+    unit, entry = setup
+    await svc(hass, "set_temperature", temperature=70, hvac_mode="heat")
+    await svc(hass, "set_hvac_mode", hvac_mode="heat_cool")   # scene step 1
+    await svc(hass, "set_preset_mode", preset_mode="away")    # scene step 2
+    a = hass.states.get(W).attributes
+    assert (a["pre_away_mode"], a["pre_away_target"], a["pre_away_low"], a["pre_away_high"]) == ("heat", 70, 66, 74)
+    # restart while Away: the saved state survives
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    st = hass.states.get(W)
+    assert st.attributes["preset_mode"] == "away" and st.attributes["pre_away_mode"] == "heat"
+    await svc(hass, "set_preset_mode", preset_mode="none")
+    st = hass.states.get(W)
+    assert st.state == "heat" and st.attributes["temperature"] == 70
+    assert st.attributes["pre_away_mode"] is None
+
+
+async def test_mode_change_while_away_leaves_away(hass, setup):
+    unit, _ = setup
+    await svc(hass, "set_temperature", temperature=70, hvac_mode="heat")
+    await svc(hass, "set_preset_mode", preset_mode="away")
+    await svc(hass, "set_hvac_mode", hvac_mode="heat_cool")   # same mode: stays Away
+    assert hass.states.get(W).attributes["preset_mode"] == "away"
+    await svc(hass, "set_hvac_mode", hvac_mode="cool")
+    a = hass.states.get(W).attributes
+    assert a["preset_mode"] == "none" and a["pre_away"] is None
