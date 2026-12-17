@@ -251,7 +251,8 @@ async def test_fan_speed_from_unit_fan_modes(hass, setup):
 async def test_fan_speed_select_and_remote(hass, setup):
     unit, entry = setup
     SEL = "select.ac_fan_speed"
-    opts = ["Auto", "Mute", "Low", "Mid-Low", "Medium", "Mid-High", "High", "Strong"]
+    opts = ["Auto", "High", "Low", "Medium", "Mid-High", "Mid-Low", "Mute", "Strong"]  # as the select lists them
+    ordered = ["Auto", "Mute", "Low", "Mid-Low", "Medium", "Mid-High", "High", "Strong"]
     calls = []
 
     async def select_option(call):
@@ -262,7 +263,7 @@ async def test_fan_speed_select_and_remote(hass, setup):
     hass.config_entries.async_update_entry(entry, options={**entry.options, "fan_speed_select": SEL})
     await hass.async_block_till_done()                      # update listener reloads
     st = hass.states.get(W)
-    assert st.attributes["fan_modes"] == opts and st.attributes["fan_mode"] == "Low"
+    assert st.attributes["fan_modes"] == ordered and st.attributes["fan_mode"] == "Low"
     await svc(hass, "set_fan_mode", fan_mode="Mid-High")
     assert calls == ["Mid-High"]
     ent = next(e for e in hass.data["climate"].entities if e.entity_id == W)

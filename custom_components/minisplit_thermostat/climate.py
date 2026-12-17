@@ -61,6 +61,21 @@ async def async_setup_entry(
     async_add_entities([MiniSplitThermostat(hass, entry)])
 
 
+_SPEED_RANK = [
+    "auto", "silent", "quiet", "mute", "sleep", "lowest", "low", "mid-low", "middle-low",
+    "medium-low", "mid", "middle", "medium", "mid-high", "middle-high", "medium-high",
+    "high", "highest", "strong", "top", "turbo", "max", "full",
+]
+
+
+def _speed_order(modes: list[str]) -> list[str]:
+    """Sort fan speeds slowest to fastest when their names are known (selects often
+    list them alphabetically); unknown names keep their place after the known ones."""
+    rank = {name: i for i, name in enumerate(_SPEED_RANK)}
+    known = sorted((m for m in modes if m.lower() in rank), key=lambda m: rank[m.lower()])
+    return known + [m for m in modes if m.lower() not in rank]
+
+
 def _f(value: Any) -> float | None:
     try:
         return float(value)
@@ -213,9 +228,11 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
     def fan_modes(self) -> list[str]:
         if self._fan_select:
             s = self.hass.states.get(self._fan_select)
-            return list(s.attributes.get("options") or []) if s else []
-        s = self.hass.states.get(self._unit)
-        return list(s.attributes.get("fan_modes") or []) if s else []
+            modes = list(s.attributes.get("options") or []) if s else []
+        else:
+            s = self.hass.states.get(self._unit)
+            modes = list(s.attributes.get("fan_modes") or []) if s else []
+        return _speed_order(modes)
 
     def _unit_speed(self) -> str | None:
         if self._fan_select:
