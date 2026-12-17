@@ -415,3 +415,22 @@ async def test_unit_refusing_a_command_does_not_raise(hass, setup):
     later(hass, 6); await hass.async_block_till_done()
     assert unit.hvac_mode == "heat"
     assert "failed" in hass.states.get(W).attributes["last_decision"]
+
+
+
+async def test_drive_pushed_when_unit_reports_mode_late(hass, setup):
+    unit, _ = setup
+    real = unit.async_set_hvac_mode
+
+    async def slow(hvac_mode):            # the unit reports the new mode ~12 s later
+        unit.calls.append(("mode", hvac_mode))
+        async def report(_now):
+            await real(hvac_mode)
+        from homeassistant.helpers.event import async_call_later
+        async_call_later(hass, 12, report)
+    unit.async_set_hvac_mode = slow
+    await room(hass, 66)
+    await svc(hass, "set_temperature", temperature=70, hvac_mode="heat")
+    for s in (6, 12, 18, 24):
+        later(hass, s); await hass.async_block_till_done()
+    assert unit.hvac_mode == "heat" and unit.target_temperature == 88

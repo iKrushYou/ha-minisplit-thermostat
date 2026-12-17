@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import math
+from functools import partial
 import time
 from datetime import timedelta
 from typing import Any
@@ -69,6 +70,14 @@ async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
     async_add_entities([MiniSplitThermostat(hass, entry)])
+
+
+PUSH_RETRIES = 6
+
+
+def _close(a: float | None, b: float) -> bool:
+    """Setpoints match; units working in Celsius report Fahrenheit a little off."""
+    return a is not None and abs(a - b) < 0.75
 
 
 def _f(value: Any) -> float | None:
@@ -154,6 +163,7 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
         self._busy = False
         self._again = False
         self._push_unsub = None
+        self._last_want: str | None = None  # unit mode we last asked for
 
     def _cancel_push(self) -> None:
         if self._push_unsub is not None:
@@ -595,6 +605,7 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
                 "climate", "set_hvac_mode", {ATTR_ENTITY_ID: self._unit, ATTR_HVAC_MODE: want}
             ):
                 return
+            self._last_want = want
             if want != "off":
                 self._cancel_push()
                 self._push_unsub = async_call_later(
@@ -605,7 +616,7 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
                 f"room {self._room_t}: unit {umode} -> {want}"
             )
             _LOGGER.info("%s: %s", self.entity_id, self._decision)
-        elif want in ("heat", "cool") and unit_sp != drive:
+        elif want in ("heat", "cool") and not _close(unit_sp, drive):
             if not await self._call(
                 "climate", "set_temperature", {ATTR_ENTITY_ID: self._unit, ATTR_TEMPERATURE: drive}
             ):
@@ -638,10 +649,16 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
             return False
         return True
 
-    async def _push_drive(self, _now: Any = None) -> None:
+    async def _push_drive(self, _now: Any = None, tries: int = 0) -> None:
         self._push_unsub = None
         unit = self.hass.states.get(self._unit)
-        if unit is None or unit.state in ("off", STATE_UNAVAILABLE, STATE_UNKNOWN):
+        if unit is None or unit.state != self._last_want:
+            # Some units take several seconds to report the new mode; try again.
+            if tries < PUSH_RETRIES:
+                self._push_unsub = async_call_later(
+                    self.hass, SETPOINT_DELAY_S,
+                    partial(self._push_drive, tries=tries + 1),
+                )
             return
         # The unit's own presets (eco, sleep, boost...) would change how it runs.
         preset = unit.attributes.get("preset_mode")
@@ -654,7 +671,7 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
         if unit.state not in ("heat", "cool"):
             return
         drive = self._drive(unit, unit.state)
-        if _f(unit.attributes.get(ATTR_TEMPERATURE)) != drive:
+        if not _close(_f(unit.attributes.get(ATTR_TEMPERATURE)), drive):
             await self._call(
                 "climate", "set_temperature", {ATTR_ENTITY_ID: self._unit, ATTR_TEMPERATURE: drive}
             )
