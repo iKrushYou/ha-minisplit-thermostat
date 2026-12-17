@@ -1,0 +1,86 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Mini-split Thermostat",
+        "description": "Wrap a mini-split and drive it from a room temperature sensor.",
+        "data": {
+          "name": "Name",
+          "unit_entity": "Mini-split (raw unit)",
+          "sensor_entity": "Room temperature sensor"
+        }
+      },
+      "tuning": {
+        "title": "Tuning",
+        "data": {
+          "heat_drive": "Unit setpoint when heating",
+          "cool_drive": "Unit setpoint when cooling",
+          "band": "Hysteresis band (degrees before turning on)",
+          "min_cycle_minutes": "Minimum time between switches",
+          "freeze_on": "Freeze guard: start heating below",
+          "freeze_off": "Freeze guard: stop heating at",
+          "away_low": "Away: keep room above",
+          "away_high": "Away: keep room below",
+          "min_temp": "Lowest settable target",
+          "max_temp": "Highest settable target",
+          "remote_sync": "Copy changes made with the remote"
+        }
+      }
+    },
+    "error": {
+      "same_entity": "The sensor and the unit must be different entities.",
+      "freeze_order": "The stop temperature must be above the start temperature.",
+      "away_order": "The away upper limit must be above the lower limit.",
+      "range_order": "The highest target must be above the lowest."
+    },
+    "abort": {
+      "already_configured": "That mini-split is already wrapped."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Tuning",
+        "data": {
+          "heat_drive": "Unit setpoint when heating",
+          "cool_drive": "Unit setpoint when cooling",
+          "band": "Hysteresis band (degrees before turning on)",
+          "min_cycle_minutes": "Minimum time between switches",
+          "freeze_on": "Freeze guard: start heating below",
+          "freeze_off": "Freeze guard: stop heating at",
+          "away_low": "Away: keep room above",
+          "away_high": "Away: keep room below",
+          "min_temp": "Lowest settable target",
+          "max_temp": "Highest settable target",
+          "remote_sync": "Copy changes made with the remote"
+        }
+      }
+    },
+    "error": {
+      "same_entity": "The sensor and the unit must be different entities.",
+      "freeze_order": "The stop temperature must be above the start temperature.",
+      "away_order": "The away upper limit must be above the lower limit.",
+      "range_order": "The highest target must be above the lowest."
+    }
+  },
+  "entity": {
+    "climate": {
+      "minisplit": {
+        "state_attributes": {
+          "fan_mode": {
+            "state": {
+              "on": "Fan keep (run fan when idle)",
+              "auto": "Auto (unit off when idle)"
+            }
+          },
+          "preset_mode": {
+            "state": {
+              "none": "Home",
+              "away": "Away"
+            }
+          }
+        }
+      }
+    }
+  }
+}

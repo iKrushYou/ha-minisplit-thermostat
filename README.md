@@ -1,0 +1,37 @@
+# Mini-split Thermostat
+
+A Home Assistant integration that wraps a mini-split (any `climate` entity) and drives it from a separate room temperature sensor, instead of trusting the unit's own thermometer.
+
+The unit never gets your room target. The wrapper runs it at **full heat** or **full cool** until the room sensor reaches the target, then drops it to **idle**. Idle means fan only, or off if you choose.
+
+## Features
+
+- **Modes:** Off, Heat, Cool, Heat/Cool (low and high), Fan only.
+- **Bang-bang control with hysteresis:**
+  - It turns on once the room is `band` degrees past the target.
+  - It goes idle as soon as the room reaches the target.
+  - It waits a minimum time between switches.
+- **Fan mode = "fan keep":**
+  - `on` keeps the unit's fan running while idle.
+  - `auto` turns the unit off while idle.
+- **Away preset:** holds the room between two limits (default 50–85 °F). Switching back to `none` restores your previous mode and range.
+- **Freeze guard:** in every mode except Heat (Off included), it heats when the room drops below 45 °F and stops at 50 °F.
+- **Remote sync:** a mode or setpoint change made with the unit's IR remote or app becomes the wrapper's new mode or target.
+- **Restart-safe:** targets, mode, fan mode and preset are restored after a restart.
+- **Diagnostics:** the `last_decision`, `unit_mode`, `unit_setpoint` and `freeze_guard` attributes show what it is doing.
+
+## Install (HACS)
+
+1. In HACS → ⋮ → Custom repositories, add `https://github.com/iKrushYou/ha-minisplit-thermostat` as an **Integration**.
+2. Download **Mini-split Thermostat** and restart Home Assistant.
+3. Go to Settings → Devices & services → Add integration → **Mini-split Thermostat**.
+4. Pick the raw mini-split climate entity and the room temperature sensor.
+
+Every number above can be changed later from the integration's **Configure** button.
+
+## Tests
+
+```bash
+pip install pytest-homeassistant-custom-component
+pytest tests
+```

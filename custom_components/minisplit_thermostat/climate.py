@@ -1,0 +1,468 @@
+"""Climate entity for Mini-split Thermostat.
+
+The wrapper owns the room target. It never hands that target to the unit: it reads the
+room sensor and switches the unit between full heat (setpoint heat_drive), full cool
+(setpoint cool_drive) and idle (fan only when fan mode is "on", otherwise off), with a
+hysteresis band and a minimum time between switches.
+"""
+from __future__ import annotations
+
+import logging
+import time
+from datetime import timedelta
+from typing import Any
+
+from homeassistant.components.climate import (
+    ATTR_HVAC_MODE,
+    ATTR_TARGET_TEMP_HIGH,
+    ATTR_TARGET_TEMP_LOW,
+    ClimateEntity,
+    ClimateEntityFeature,
+    HVACAction,
+    HVACMode,
+)
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import (
+    ATTR_ENTITY_ID,
+    ATTR_TEMPERATURE,
+    CONF_NAME,
+    STATE_UNAVAILABLE,
+    STATE_UNKNOWN,
+)
+from homeassistant.core import Event, EventStateChangedData, HomeAssistant, State, callback
+from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.event import (
+    async_call_later,
+    async_track_state_change_event,
+    async_track_time_interval,
+)
+from homeassistant.helpers.restore_state import RestoreEntity
+
+from .const import (
+    CONF_AWAY_HIGH, CONF_AWAY_LOW, CONF_BAND, CONF_COOL_DRIVE, CONF_FREEZE_OFF,
+    CONF_FREEZE_ON, CONF_HEAT_DRIVE, CONF_MAX_TEMP, CONF_MIN_CYCLE, CONF_MIN_TEMP,
+    CONF_REMOTE_SYNC, CONF_SENSOR, CONF_UNIT, DEFAULT_HIGH, DEFAULT_LOW, DEFAULT_TARGET,
+    DEFAULTS, DOMAIN, FAN_AUTO, FAN_KEEP, OWN_CHANGE_WINDOW_S, PRESET_AWAY, PRESET_NONE,
+    SETPOINT_DELAY_S, TICK_INTERVAL_S,
+)
+
+_LOGGER = logging.getLogger(__name__)
+
+MODES = [HVACMode.OFF, HVACMode.HEAT, HVACMode.COOL, HVACMode.HEAT_COOL, HVACMode.FAN_ONLY]
+UNIT_DRIVABLE = {"off", "heat", "cool", "fan_only"}
+
+
+async def async_setup_entry(
+    hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
+) -> None:
+    async_add_entities([MiniSplitThermostat(hass, entry)])
+
+
+def _f(value: Any) -> float | None:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+class MiniSplitThermostat(ClimateEntity, RestoreEntity):
+    _attr_has_entity_name = True
+    _attr_name = None
+    _attr_translation_key = "minisplit"
+    _attr_should_poll = False
+    _attr_hvac_modes = MODES
+    _attr_fan_modes = [FAN_KEEP, FAN_AUTO]
+    _attr_preset_modes = [PRESET_NONE, PRESET_AWAY]
+    _attr_target_temperature_step = 1.0
+    _attr_supported_features = (
+        ClimateEntityFeature.TARGET_TEMPERATURE
+        | ClimateEntityFeature.TARGET_TEMPERATURE_RANGE
+        | ClimateEntityFeature.FAN_MODE
+        | ClimateEntityFeature.PRESET_MODE
+        | ClimateEntityFeature.TURN_ON
+        | ClimateEntityFeature.TURN_OFF
+    )
+
+    def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
+        self.hass = hass
+        self._entry = entry
+        self._unit: str = entry.data[CONF_UNIT]
+        self._sensor: str = entry.data[CONF_SENSOR]
+        opts = {**DEFAULTS, **entry.options}
+        self._heat_drive = float(opts[CONF_HEAT_DRIVE])
+        self._cool_drive = float(opts[CONF_COOL_DRIVE])
+        self._band = float(opts[CONF_BAND])
+        self._min_cycle_s = float(opts[CONF_MIN_CYCLE]) * 60
+        self._freeze_on = float(opts[CONF_FREEZE_ON])
+        self._freeze_off = float(opts[CONF_FREEZE_OFF])
+        self._away_low = float(opts[CONF_AWAY_LOW])
+        self._away_high = float(opts[CONF_AWAY_HIGH])
+        self._remote_sync = bool(opts[CONF_REMOTE_SYNC])
+        self._attr_min_temp = float(opts[CONF_MIN_TEMP])
+        self._attr_max_temp = float(opts[CONF_MAX_TEMP])
+        self._attr_unique_id = entry.entry_id
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, entry.entry_id)},
+            name=entry.data[CONF_NAME],
+            manufacturer="Mini-split Thermostat",
+            model="Room-sensor wrapper",
+        )
+        self._attr_temperature_unit = hass.config.units.temperature_unit
+
+        self._attr_hvac_mode = HVACMode.OFF
+        self._attr_target_temperature = DEFAULT_TARGET
+        self._attr_target_temperature_low = DEFAULT_LOW
+        self._attr_target_temperature_high = DEFAULT_HIGH
+        self._attr_fan_mode = FAN_KEEP
+        self._attr_preset_mode = PRESET_NONE
+        self._pre_away: dict[str, Any] | None = None
+
+        self._room_t: float | None = None
+        self._freeze = False
+        self._last_cmd = 0.0  # monotonic time of our last command to the unit
+        self._last_switch = 0.0  # monotonic time the unit last changed mode
+        self._decision = "starting"
+        self._busy = False
+        self._again = False
+        self._push_unsub = None
+
+    def _cancel_push(self) -> None:
+        if self._push_unsub is not None:
+            self._push_unsub()
+            self._push_unsub = None
+
+    async def async_will_remove_from_hass(self) -> None:
+        self._cancel_push()
+        await super().async_will_remove_from_hass()
+
+    # ---------------------------------------------------------------- lifecycle
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        last = await self.async_get_last_state()
+        if last is not None:
+            if last.state in MODES:
+                self._attr_hvac_mode = HVACMode(last.state)
+            a = last.attributes
+            for attr, name in (
+                (ATTR_TEMPERATURE, "_attr_target_temperature"),
+                (ATTR_TARGET_TEMP_LOW, "_attr_target_temperature_low"),
+                (ATTR_TARGET_TEMP_HIGH, "_attr_target_temperature_high"),
+            ):
+                if (v := _f(a.get(attr))) is not None:
+                    setattr(self, name, v)
+            if a.get("fan_mode") in self._attr_fan_modes:
+                self._attr_fan_mode = a["fan_mode"]
+            if a.get("preset_mode") in self._attr_preset_modes:
+                self._attr_preset_mode = a["preset_mode"]
+            if isinstance(a.get("pre_away"), dict):
+                self._pre_away = a["pre_away"]
+        else:
+            # First start: take the unit's current mode so nothing changes abruptly.
+            unit = self.hass.states.get(self._unit)
+            if unit is not None and unit.state in ("off", "heat", "cool", "fan_only", "auto"):
+                self._attr_hvac_mode = HVACMode.HEAT_COOL if unit.state == "auto" else HVACMode(unit.state)
+            if unit is not None and (t := _f(unit.attributes.get(ATTR_TEMPERATURE))) is not None:
+                if self._attr_min_temp <= t <= self._attr_max_temp:
+                    self._attr_target_temperature = t
+
+        self._room_t = self._read_sensor()
+        unit = self.hass.states.get(self._unit)
+        if unit is not None:
+            self._last_switch = time.monotonic() - max(
+                0.0, (dt_now_ts() - unit.last_changed.timestamp())
+            )
+
+        self.async_on_remove(
+            async_track_state_change_event(self.hass, [self._sensor], self._on_sensor)
+        )
+        self.async_on_remove(
+            async_track_state_change_event(self.hass, [self._unit], self._on_unit)
+        )
+        self.async_on_remove(
+            async_track_time_interval(
+                self.hass, self._on_tick, timedelta(seconds=TICK_INTERVAL_S)
+            )
+        )
+        # Let other integrations finish starting before the first decision.
+        self.async_on_remove(async_call_later(self.hass, 10, self._on_tick))
+
+    # ---------------------------------------------------------------- properties
+    @property
+    def current_temperature(self) -> float | None:
+        return self._room_t
+
+    @property
+    def available(self) -> bool:
+        return self.hass.states.get(self._unit) is not None
+
+    @property
+    def hvac_action(self) -> HVACAction | None:
+        unit = self.hass.states.get(self._unit)
+        if unit is None or unit.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+            return None
+        if self._attr_hvac_mode == HVACMode.OFF and unit.state == "off":
+            return HVACAction.OFF
+        return {
+            "heat": HVACAction.HEATING,
+            "cool": HVACAction.COOLING,
+            "fan_only": HVACAction.FAN,
+            "dry": HVACAction.DRYING,
+        }.get(unit.state, HVACAction.IDLE)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        unit = self.hass.states.get(self._unit)
+        return {
+            "unit_entity": self._unit,
+            "sensor_entity": self._sensor,
+            "unit_mode": unit.state if unit else None,
+            "unit_setpoint": unit.attributes.get(ATTR_TEMPERATURE) if unit else None,
+            "freeze_guard": self._freeze,
+            "last_decision": self._decision,
+            "pre_away": self._pre_away,
+        }
+
+    # ---------------------------------------------------------------- user commands
+    async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
+        if hvac_mode not in MODES:
+            raise ValueError(f"Unsupported mode {hvac_mode}")
+        self._attr_hvac_mode = hvac_mode
+        self.async_write_ha_state()
+        await self._control(user=True)
+
+    async def async_set_temperature(self, **kwargs: Any) -> None:
+        if (mode := kwargs.get(ATTR_HVAC_MODE)) is not None:
+            self._attr_hvac_mode = HVACMode(mode)
+        lo, hi = self._attr_min_temp, self._attr_max_temp
+        clamp = lambda v: max(lo, min(hi, float(v)))  # noqa: E731
+        if (t := kwargs.get(ATTR_TEMPERATURE)) is not None:
+            self._attr_target_temperature = clamp(t)
+        if (t := kwargs.get(ATTR_TARGET_TEMP_LOW)) is not None:
+            self._attr_target_temperature_low = clamp(t)
+        if (t := kwargs.get(ATTR_TARGET_TEMP_HIGH)) is not None:
+            self._attr_target_temperature_high = clamp(t)
+        if self._attr_target_temperature_low > self._attr_target_temperature_high:
+            self._attr_target_temperature_low, self._attr_target_temperature_high = (
+                self._attr_target_temperature_high,
+                self._attr_target_temperature_low,
+            )
+        self.async_write_ha_state()
+        await self._control(user=True)
+
+    async def async_set_fan_mode(self, fan_mode: str) -> None:
+        if fan_mode not in self._attr_fan_modes:
+            raise ValueError(f"Unsupported fan mode {fan_mode}")
+        self._attr_fan_mode = fan_mode
+        self.async_write_ha_state()
+        await self._control(user=True)
+
+    async def async_set_preset_mode(self, preset_mode: str) -> None:
+        if preset_mode == self._attr_preset_mode:
+            return
+        if preset_mode == PRESET_AWAY:
+            self._pre_away = {
+                "hvac_mode": str(self._attr_hvac_mode),
+                "low": self._attr_target_temperature_low,
+                "high": self._attr_target_temperature_high,
+            }
+            self._attr_hvac_mode = HVACMode.HEAT_COOL
+            self._attr_target_temperature_low = self._away_low
+            self._attr_target_temperature_high = self._away_high
+        elif preset_mode == PRESET_NONE:
+            if self._pre_away:
+                self._attr_hvac_mode = HVACMode(self._pre_away["hvac_mode"])
+                self._attr_target_temperature_low = float(self._pre_away["low"])
+                self._attr_target_temperature_high = float(self._pre_away["high"])
+            self._pre_away = None
+        else:
+            raise ValueError(f"Unsupported preset {preset_mode}")
+        self._attr_preset_mode = preset_mode
+        self.async_write_ha_state()
+        await self._control(user=True)
+
+    async def async_turn_on(self) -> None:
+        await self.async_set_hvac_mode(HVACMode.HEAT_COOL)
+
+    async def async_turn_off(self) -> None:
+        await self.async_set_hvac_mode(HVACMode.OFF)
+
+    # ---------------------------------------------------------------- events
+    def _read_sensor(self) -> float | None:
+        s = self.hass.states.get(self._sensor)
+        return _f(s.state) if s is not None else None
+
+    @callback
+    def _on_sensor(self, event: Event[EventStateChangedData]) -> None:
+        self._room_t = self._read_sensor()
+        self.async_write_ha_state()
+        self.hass.async_create_task(self._control(user=False))
+
+    async def _on_tick(self, _now: Any = None) -> None:
+        self._room_t = self._read_sensor()
+        await self._control(user=False)
+
+    @callback
+    def _on_unit(self, event: Event[EventStateChangedData]) -> None:
+        old: State | None = event.data["old_state"]
+        new: State | None = event.data["new_state"]
+        if new is not None and old is not None and new.state != old.state:
+            self._last_switch = time.monotonic()
+        self.async_write_ha_state()
+        if (
+            not self._remote_sync
+            or old is None
+            or new is None
+            or old.state in (STATE_UNAVAILABLE, STATE_UNKNOWN)
+            or new.state in (STATE_UNAVAILABLE, STATE_UNKNOWN)
+            or time.monotonic() - self._last_cmd < OWN_CHANGE_WINDOW_S
+        ):
+            return
+        # A change we didn't make: someone used the remote or the unit's own app.
+        if new.state != old.state and new.state in ("off", "heat", "cool", "fan_only", "auto"):
+            mode = HVACMode.HEAT_COOL if new.state == "auto" else HVACMode(new.state)
+            _LOGGER.info("%s: unit mode changed outside HA to %s", self.entity_id, new.state)
+            self._attr_hvac_mode = mode
+            if self._attr_preset_mode == PRESET_AWAY:
+                self._attr_preset_mode = PRESET_NONE
+                self._pre_away = None
+            self._decision = f"remote set mode {mode}"
+            self.async_write_ha_state()
+            self.hass.async_create_task(self._control(user=True))
+            return
+        nt = _f(new.attributes.get(ATTR_TEMPERATURE))
+        ot = _f(old.attributes.get(ATTR_TEMPERATURE))
+        if (
+            nt is not None
+            and nt != ot
+            and new.state in ("heat", "cool")
+            and self._attr_hvac_mode in (HVACMode.HEAT, HVACMode.COOL)
+        ):
+            nt = max(self._attr_min_temp, min(self._attr_max_temp, nt))
+            _LOGGER.info("%s: unit setpoint changed outside HA to %s", self.entity_id, nt)
+            self._attr_target_temperature = nt
+            self._decision = f"remote set target {nt}"
+            self.async_write_ha_state()
+            self.hass.async_create_task(self._control(user=True))
+
+    # ---------------------------------------------------------------- control
+    def _want(self, umode: str) -> str:
+        """What the unit should be doing now."""
+        mode, t, band = self._attr_hvac_mode, self._room_t, self._band
+        idle = "fan_only" if self._attr_fan_mode == FAN_KEEP else "off"
+        if t is None:
+            return "off" if mode == HVACMode.OFF else umode
+        self._freeze = mode != HVACMode.HEAT and (
+            t < self._freeze_on or (umode == "heat" and t < self._freeze_off)
+        )
+        if self._freeze:
+            return "heat"
+        if mode == HVACMode.OFF:
+            return "off"
+        if mode == HVACMode.FAN_ONLY:
+            return "fan_only"
+        if mode == HVACMode.HEAT:
+            target = self._attr_target_temperature
+            if umode == "heat":
+                return idle if t >= target else "heat"
+            return "heat" if t <= target - band else idle
+        if mode == HVACMode.COOL:
+            target = self._attr_target_temperature
+            if umode == "cool":
+                return idle if t <= target else "cool"
+            return "cool" if t >= target + band else idle
+        # heat_cool
+        low, high = self._attr_target_temperature_low, self._attr_target_temperature_high
+        if umode == "heat":
+            return idle if t >= low else "heat"
+        if umode == "cool":
+            return idle if t <= high else "cool"
+        if t <= low - band:
+            return "heat"
+        if t >= high + band:
+            return "cool"
+        return idle
+
+    async def _control(self, user: bool) -> None:
+        if self._busy:
+            self._again = True
+            return
+        self._busy = True
+        try:
+            while True:
+                self._again = False
+                await self._control_once(user)
+                if not self._again:
+                    break
+                user = True
+        finally:
+            self._busy = False
+
+    async def _control_once(self, user: bool) -> None:
+        unit = self.hass.states.get(self._unit)
+        if unit is None or unit.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+            self._decision = "unit unavailable"
+            self.async_write_ha_state()
+            return
+        umode = unit.state
+        want = self._want(umode)
+        if want not in UNIT_DRIVABLE:
+            want = umode
+        drive = self._heat_drive if want == "heat" else self._cool_drive
+        unit_sp = _f(unit.attributes.get(ATTR_TEMPERATURE))
+
+        if want != umode:
+            since = time.monotonic() - self._last_switch
+            if (
+                not user
+                and not self._freeze
+                and umode in UNIT_DRIVABLE
+                and since < self._min_cycle_s
+            ):
+                self._decision = (
+                    f"waiting {int(self._min_cycle_s - since)}s before {umode} -> {want}"
+                )
+                self.async_write_ha_state()
+                return
+            self._last_cmd = time.monotonic()
+            await self.hass.services.async_call(
+                "climate", "set_hvac_mode",
+                {ATTR_ENTITY_ID: self._unit, ATTR_HVAC_MODE: want}, blocking=True,
+            )
+            if want in ("heat", "cool"):
+                self._cancel_push()
+                self._push_unsub = async_call_later(
+                    self.hass, SETPOINT_DELAY_S, self._push_drive
+                )
+            self._decision = (
+                f"[{self._attr_hvac_mode}{', freeze guard' if self._freeze else ''}] "
+                f"room {self._room_t}: unit {umode} -> {want}"
+            )
+            _LOGGER.info("%s: %s", self.entity_id, self._decision)
+        elif want in ("heat", "cool") and unit_sp != drive:
+            self._last_cmd = time.monotonic()
+            await self.hass.services.async_call(
+                "climate", "set_temperature",
+                {ATTR_ENTITY_ID: self._unit, ATTR_TEMPERATURE: drive}, blocking=True,
+            )
+            self._decision = f"unit setpoint {unit_sp} -> {drive}"
+        else:
+            self._decision = f"[{self._attr_hvac_mode}] room {self._room_t}: unit stays {umode}"
+        self.async_write_ha_state()
+
+    async def _push_drive(self, _now: Any = None) -> None:
+        self._push_unsub = None
+        unit = self.hass.states.get(self._unit)
+        if unit is None or unit.state not in ("heat", "cool"):
+            return
+        drive = self._heat_drive if unit.state == "heat" else self._cool_drive
+        if _f(unit.attributes.get(ATTR_TEMPERATURE)) != drive:
+            self._last_cmd = time.monotonic()
+            await self.hass.services.async_call(
+                "climate", "set_temperature",
+                {ATTR_ENTITY_ID: self._unit, ATTR_TEMPERATURE: drive}, blocking=True,
+            )
+
+
+def dt_now_ts() -> float:
+    return time.time()
