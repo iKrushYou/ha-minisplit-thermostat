@@ -177,8 +177,17 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
             if a.get("fan_modes") == LEGACY_FAN_MODES and a.get("fan_mode") in LEGACY_FAN_MODES:
                 # 0.1.x kept fan keep in the fan mode: hand it to the switch.
                 self._shared.legacy_fan_keep = a["fan_mode"] == "on"
-            elif a.get("fan_mode") in self.fan_modes:
-                self._attr_fan_mode = a["fan_mode"]
+            elif isinstance(a.get("fan_mode"), str):
+                modes = self.fan_modes
+                if not modes:
+                    # The unit or select isn't loaded yet (startup): keep it as saved.
+                    self._attr_fan_mode = a["fan_mode"]
+                else:
+                    # Match case-insensitively (the speed source may have changed);
+                    # no match leaves it to be taken from the unit.
+                    self._attr_fan_mode = next(
+                        (m for m in modes if m.lower() == a["fan_mode"].lower()), None
+                    )
             if a.get("preset_mode") in self._attr_preset_modes:
                 self._attr_preset_mode = a["preset_mode"]
             if isinstance(a.get("pre_away"), dict):
@@ -525,6 +534,8 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
             self._decision = "unit unavailable"
             self.async_write_ha_state()
             return
+        if self._attr_fan_mode is None and (speed := self._unit_speed()) is not None:
+            self._attr_fan_mode = speed
         umode = unit.state
         want = self._want(umode)
         if want not in UNIT_DRIVABLE:

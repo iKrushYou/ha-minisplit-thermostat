@@ -298,3 +298,12 @@ async def test_legacy_fan_keep_migrates_to_switch(hass):
     assert hass.states.get(KEEP).state == "off"
     async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=15)); await hass.async_block_till_done()
     assert unit.hvac_mode == "off"      # room 75 > 70, fan keep off -> unit off when idle
+
+
+
+async def test_fan_speed_adopted_when_unit_loads_late(hass, setup):
+    unit, _ = setup
+    ent = next(e for e in hass.data["climate"].entities if e.entity_id == W)
+    ent._attr_fan_mode = None           # as after a start where the unit wasn't loaded yet
+    later(hass, 61); await hass.async_block_till_done()
+    assert hass.states.get(W).attributes["fan_mode"] == "low"
