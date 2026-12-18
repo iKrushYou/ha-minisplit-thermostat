@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 from homeassistant.config_entries import ConfigEntry
@@ -41,7 +41,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
 
 class Shared:
-    """State shared by the entry's climate and Fan keep switch."""
+    """State shared by the entry's climate and switches."""
 
     def __init__(self) -> None:
         self.fan_keep = True
@@ -49,6 +49,11 @@ class Shared:
         # its fan mode; the switch takes it if it has no state of its own yet.
         self.legacy_fan_keep: bool | None = None
         self._listeners: list[Callable[[], None]] = []
+        # Boost heat: the climate owns the state and provides request_boost; the switch
+        # shows it and follows changes through listen_boost.
+        self.boost = False
+        self.request_boost: Callable[[bool], Awaitable[None]] | None = None
+        self._boost_listeners: list[Callable[[], None]] = []
         # Debug values from the climate (see climate.debug_values), for the diagnostic
         # sensors; they listen through debug_listen.
         self.debug: dict = {}
@@ -67,6 +72,17 @@ class Shared:
             return
         self.debug = values
         for cb in list(self._debug_listeners):
+            cb()
+
+    def listen_boost(self, cb: Callable[[], None]) -> Callable[[], None]:
+        self._boost_listeners.append(cb)
+        return lambda: self._boost_listeners.remove(cb)
+
+    def set_boost(self, value: bool) -> None:
+        if value == self.boost:
+            return
+        self.boost = value
+        for cb in list(self._boost_listeners):
             cb()
 
     def set_fan_keep(self, value: bool) -> None:

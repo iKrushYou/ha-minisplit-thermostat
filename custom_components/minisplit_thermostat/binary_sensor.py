@@ -11,6 +11,8 @@ from .debug import DebugEntity
 BINARY = [
     ("approach_active", "Soft approach active", "mdi:thermostat-auto"),
     ("secondary_heat_active", "Secondary heat active", "mdi:radiator"),
+    ("boost_heat", "Boost heat active", "mdi:radiator"),
+    ("learning_paused", "Learning paused", "mdi:school-outline"),
     ("dry_cycle_active", "Dry cycle active", "mdi:water-off-outline"),
     ("freeze_guard", "Freeze guard active", "mdi:snowflake-alert"),
 ]

@@ -14,7 +14,7 @@ from .const import (
     CONF_AWAY_HIGH, CONF_AWAY_LOW, CONF_BAND, CONF_COOL_DRIVE, CONF_FREEZE_OFF,
     CONF_FREEZE_ON, CONF_HEAT_DRIVE, CONF_MAX_TEMP, CONF_MIN_CYCLE, CONF_MIN_TEMP,
     CONF_DRY, CONF_DRY_MIN_COOL, CONF_DRY_MINUTES, CONF_DRY_SPEED,
-    CONF_APPROACH, CONF_APPROACH_ZONE, CONF_SENSOR_OFFSET, CONF_FAN_SELECT, CONF_REMOTE_SYNC, CONF_SEC_START, CONF_SEC_STOP, CONF_SECONDARY,
+    CONF_APPROACH, CONF_APPROACH_ZONE, CONF_SENSOR_OFFSET, CONF_BOOST_HOURS, CONF_BOOST_STOP, CONF_FAN_SELECT, CONF_REMOTE_SYNC, CONF_SEC_START, CONF_SEC_STOP, CONF_SECONDARY,
     CONF_SENSOR, CONF_SPEED_MAP, CONF_UNIT, DEFAULTS,
     DOMAIN,
 )
@@ -62,6 +62,8 @@ def _tuning_schema(
             ),
             vol.Required(CONF_SEC_START, default=g(CONF_SEC_START)): _num(1, 30, 0.5, tu),
             vol.Required(CONF_SEC_STOP, default=g(CONF_SEC_STOP)): _num(0, 29, 0.5, tu),
+            vol.Required(CONF_BOOST_STOP, default=g(CONF_BOOST_STOP)): _num(0, 5, 0.5, tu),
+            vol.Required(CONF_BOOST_HOURS, default=g(CONF_BOOST_HOURS)): _num(0.5, 12, 0.5, "h"),
             vol.Required(CONF_DRY, default=g(CONF_DRY)): selector.BooleanSelector(),
             vol.Required(CONF_DRY_MIN_COOL, default=g(CONF_DRY_MIN_COOL)): _num(1, 120, 1, "min"),
             vol.Required(CONF_DRY_MINUTES, default=g(CONF_DRY_MINUTES)): _num(1, 120, 1, "min"),

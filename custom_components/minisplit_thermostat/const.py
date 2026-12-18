@@ -27,6 +27,8 @@ CONF_DRY_SPEED = "dry_fan_speed"
 CONF_APPROACH = "soft_approach"
 CONF_APPROACH_ZONE = "approach_zone"
 CONF_SENSOR_OFFSET = "sensor_offset"
+CONF_BOOST_HOURS = "boost_hours"
+CONF_BOOST_STOP = "boost_stop_gap"
 
 DEFAULTS = {
     CONF_HEAT_DRIVE: 88.0,
@@ -51,6 +53,8 @@ DEFAULTS = {
     CONF_APPROACH: True,
     CONF_APPROACH_ZONE: 2.0,
     CONF_SENSOR_OFFSET: 0.0,
+    CONF_BOOST_HOURS: 3.0,
+    CONF_BOOST_STOP: 0.5,
 }
 
 DEFAULT_TARGET = 68.0
@@ -78,6 +82,8 @@ RECENT_MODE_CHANGE_S = 5
 SECONDARY_MAX_ROOM = 80.0
 # Least time between turning secondary heaters on and off (safety offs don't wait).
 SECONDARY_MIN_S = 300
+# How long a heater thermostat may take to report what we set.
+OWN_REPORT_S = 60
 # A room reading older than this counts as missing.
 SENSOR_STALE_S = 3600
 
