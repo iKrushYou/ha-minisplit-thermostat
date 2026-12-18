@@ -178,7 +178,9 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
 
         self._attr_hvac_mode = HVACMode.OFF
         self._attr_target_temperature = DEFAULT_TARGET
-        self._attr_target_temperature_low = DEFAULT_LOW
+        self._low = DEFAULT_LOW  # the Heat/Cool range as set
+        self._high = DEFAULT_HIGH
+        self._attr_target_temperature_low = DEFAULT_LOW  # as reported (see _publish)
         self._attr_target_temperature_high = DEFAULT_HIGH
         self._attr_fan_mode: str | None = None
         self._attr_preset_mode = PRESET_NONE
@@ -198,6 +200,26 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
         self._again = False
         self._push_unsub = None
         self._last_want: str | None = None  # unit mode we last asked for
+
+    def _publish(self) -> None:
+        """Reported low/high: the range in Heat/Cool, else following the single target.
+
+        HomeKit (and Apple's Home app) shows the heating threshold in Heat and the
+        cooling threshold in Cool, so those must be the target there.
+        """
+        t, mode = self._attr_target_temperature, self._attr_hvac_mode
+        low, high = self._low, self._high
+        if mode == HVACMode.HEAT:
+            low, high = t, max(high, t)
+        elif mode == HVACMode.COOL:
+            low, high = min(low, t), t
+        self._attr_target_temperature_low = low
+        self._attr_target_temperature_high = high
+
+    @callback
+    def async_write_ha_state(self) -> None:
+        self._publish()
+        super().async_write_ha_state()
 
     def _cancel_push(self) -> None:
         if self._push_unsub is not None:
@@ -221,8 +243,12 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
             a = last.attributes
             for attr, name in (
                 (ATTR_TEMPERATURE, "_attr_target_temperature"),
-                (ATTR_TARGET_TEMP_LOW, "_attr_target_temperature_low"),
-                (ATTR_TARGET_TEMP_HIGH, "_attr_target_temperature_high"),
+                (ATTR_TARGET_TEMP_LOW, "_low"),
+                (ATTR_TARGET_TEMP_HIGH, "_high"),
+                # 0.3.3+: the Heat/Cool range as set (the reported low/high follow
+                # the single target in Heat and Cool).
+                ("range_low", "_low"),
+                ("range_high", "_high"),
             ):
                 if (v := _f(a.get(attr))) is not None:
                     setattr(self, name, v)
@@ -367,6 +393,10 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
             return None
         if self._attr_hvac_mode == HVACMode.OFF and unit.state == "off":
             return HVACAction.OFF
+        if unit.state == "fan_only" and self._attr_hvac_mode != HVACMode.FAN_ONLY:
+            # Fan keep or the dry cycle: idle as a thermostat (HomeKit shows a
+            # running fan as "Cooling").
+            return HVACAction.IDLE
         return {
             "heat": HVACAction.HEATING,
             "cool": HVACAction.COOLING,
@@ -381,6 +411,8 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
             "unit_entity": self._unit,
             "sensor_entity": self._sensor,
             "unit_mode": unit.state if unit else None,
+            "range_low": self._low,
+            "range_high": self._high,
             "unit_setpoint": unit.attributes.get(ATTR_TEMPERATURE) if unit else None,
             "freeze_guard": self._freeze,
             "fan_keep": self._shared.fan_keep,
@@ -432,16 +464,25 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
             self._change_mode(HVACMode(mode))
         lo, hi = self._attr_min_temp, self._attr_max_temp
         clamp = lambda v: max(lo, min(hi, float(v)))  # noqa: E731
+        mode = self._attr_hvac_mode
         if (t := kwargs.get(ATTR_TEMPERATURE)) is not None:
             self._attr_target_temperature = clamp(t)
-        if (t := kwargs.get(ATTR_TARGET_TEMP_LOW)) is not None:
-            self._attr_target_temperature_low = clamp(t)
-        if (t := kwargs.get(ATTR_TARGET_TEMP_HIGH)) is not None:
-            self._attr_target_temperature_high = clamp(t)
-        if self._attr_target_temperature_low > self._attr_target_temperature_high:
-            self._attr_target_temperature_low, self._attr_target_temperature_high = (
-                self._attr_target_temperature_high,
-                self._attr_target_temperature_low,
+        elif mode == HVACMode.HEAT and (t := kwargs.get(ATTR_TARGET_TEMP_LOW)) is not None:
+            # HomeKit sets Heat through the heating threshold.
+            self._attr_target_temperature = clamp(t)
+        elif mode == HVACMode.COOL and (t := kwargs.get(ATTR_TARGET_TEMP_HIGH)) is not None:
+            self._attr_target_temperature = clamp(t)
+        if mode not in (HVACMode.HEAT, HVACMode.COOL):
+            # In Heat and Cool the reported low/high follow the target; don't let
+            # them overwrite the Heat/Cool range.
+            if (t := kwargs.get(ATTR_TARGET_TEMP_LOW)) is not None:
+                self._low = clamp(t)
+            if (t := kwargs.get(ATTR_TARGET_TEMP_HIGH)) is not None:
+                self._high = clamp(t)
+        if self._low > self._high:
+            self._low, self._high = (
+                self._high,
+                self._low,
             )
         self.async_write_ha_state()
         await self._control(user=True)
@@ -520,19 +561,19 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
             self._pre_away = {
                 "hvac_mode": mode,
                 "target": target,
-                "low": self._attr_target_temperature_low,
-                "high": self._attr_target_temperature_high,
+                "low": self._low,
+                "high": self._high,
             }
             self._attr_hvac_mode = HVACMode.HEAT_COOL
-            self._attr_target_temperature_low = self._away_low
-            self._attr_target_temperature_high = self._away_high
+            self._low = self._away_low
+            self._high = self._away_high
         elif preset_mode == PRESET_NONE:
             if self._pre_away:
                 self._attr_hvac_mode = HVACMode(self._pre_away["hvac_mode"])
                 if (t := _f(self._pre_away.get("target"))) is not None:
                     self._attr_target_temperature = t
-                self._attr_target_temperature_low = float(self._pre_away["low"])
-                self._attr_target_temperature_high = float(self._pre_away["high"])
+                self._low = float(self._pre_away["low"])
+                self._high = float(self._pre_away["high"])
             self._pre_away = None
         else:
             raise ValueError(f"Unsupported preset {preset_mode}")
@@ -736,7 +777,7 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
                 return idle if t <= target else "cool"
             return "cool" if t >= target + band else idle
         # heat_cool
-        low, high = self._attr_target_temperature_low, self._attr_target_temperature_high
+        low, high = self._low, self._high
         if umode == "heat":
             return idle if t >= low else "heat"
         if umode == "cool":
@@ -853,7 +894,7 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
         if mode == HVACMode.HEAT:
             return self._attr_target_temperature
         if mode == HVACMode.HEAT_COOL:  # includes Away
-            return self._attr_target_temperature_low
+            return self._low
         return None
 
     async def _switch(self, entities: list[str], on: bool) -> bool:
