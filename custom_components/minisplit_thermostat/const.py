@@ -24,6 +24,8 @@ CONF_DRY = "dry_cycle"
 CONF_DRY_MIN_COOL = "dry_min_cool_minutes"
 CONF_DRY_MINUTES = "dry_minutes"
 CONF_DRY_SPEED = "dry_fan_speed"
+CONF_APPROACH = "soft_approach"
+CONF_APPROACH_ZONE = "approach_zone"
 
 DEFAULTS = {
     CONF_HEAT_DRIVE: 88.0,
@@ -45,6 +47,8 @@ DEFAULTS = {
     CONF_DRY_MIN_COOL: 10,
     CONF_DRY_MINUTES: 15,
     CONF_DRY_SPEED: "Low",
+    CONF_APPROACH: True,
+    CONF_APPROACH_ZONE: 2.0,
 }
 
 DEFAULT_TARGET = 68.0
@@ -74,3 +78,15 @@ SECONDARY_MAX_ROOM = 80.0
 SECONDARY_MIN_S = 300
 # A room reading older than this counts as missing.
 SENSOR_STALE_S = 3600
+
+# Soft approach: near the target the unit setpoint is modulated (PI on the room error),
+# translated into the unit's own frame by a learned bias (unit reading - room).
+APPROACH_KP = 2.0          # unit degrees per room degree of error
+APPROACH_KI = 2.0          # unit degrees per room degree-hour
+APPROACH_I_MAX = 3.0       # integral clamp, in unit degrees
+APPROACH_WRITE_S = 120     # least time between modulated setpoint writes
+BIAS_ALPHA = 0.1           # EMA weight of a new unit-vs-room sample (one per minute)
+BIAS_SAMPLE_S = 60
+COAST_ALPHA = 0.3          # EMA weight of a new post-cutoff overshoot
+COAST_MAX = 1.5
+COAST_WATCH_S = 900        # how long after a cutoff the overshoot is watched

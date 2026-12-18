@@ -58,6 +58,8 @@ from .const import (
     CONF_AWAY_HIGH, CONF_AWAY_LOW, CONF_BAND, CONF_COOL_DRIVE, CONF_FREEZE_OFF,
     CONF_FREEZE_ON, CONF_HEAT_DRIVE, CONF_MAX_TEMP, CONF_MIN_CYCLE, CONF_MIN_TEMP,
     CONF_DRY, CONF_DRY_MIN_COOL, CONF_DRY_MINUTES, CONF_DRY_SPEED,
+    CONF_APPROACH, CONF_APPROACH_ZONE, APPROACH_I_MAX, APPROACH_KI, APPROACH_KP,
+    APPROACH_WRITE_S, BIAS_ALPHA, BIAS_SAMPLE_S, COAST_ALPHA, COAST_MAX, COAST_WATCH_S,
     CONF_FAN_SELECT, CONF_REMOTE_SYNC, CONF_SEC_START, CONF_SEC_STOP, CONF_SECONDARY,
     CONF_SPEED_MAP, CONF_SENSOR, CONF_UNIT, DEFAULT_HIGH, DEFAULT_LOW,
     DEFAULT_TARGET, DEFAULTS, DOMAIN, LEGACY_FAN_MODES, OWN_CHANGE_WINDOW_S, PRESET_AWAY, PRESET_NONE,
@@ -158,6 +160,19 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
         self._dry_min_cool_s = float(opts[CONF_DRY_MIN_COOL]) * 60
         self._dry_s = float(opts[CONF_DRY_MINUTES]) * 60
         self._dry_speed = str(opts[CONF_DRY_SPEED])
+        self._approach = bool(opts[CONF_APPROACH])
+        self._zone = float(opts[CONF_APPROACH_ZONE])
+        # Learned: unit reading minus room, per mode; post-cutoff overshoot, per mode.
+        self._bias: dict[str, float | None] = {"heat": None, "cool": None}
+        self._bias_ts = 0.0
+        self._coast: dict[str, float] = {"heat": 0.0, "cool": 0.0}
+        self._last_overshoot: float | None = None
+        self._coast_watch: dict[str, Any] | None = None
+        self._integral = 0.0
+        self._i_ts: float | None = None   # monotonic time of the last integral step
+        self._approach_on: str | None = None  # mode being modulated now
+        self._approach_sp: float | None = None
+        self._last_sp_write = float("-inf")
         self._cool_since: float | None = None  # wall time the unit started cooling
         self._dry_until = 0.0  # wall time the dry cycle ends
         self._dry_was_active = False
@@ -282,6 +297,12 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
             self._last_cool_min = _f(a.get("last_cool_session_minutes"))
             if isinstance(a.get("dry_cycle_last_result"), str):
                 self._dry_result = a["dry_cycle_last_result"]
+            for m in ("heat", "cool"):
+                if (b := _f(a.get(f"unit_bias_{m}"))) is not None:
+                    self._bias[m] = b
+                if (c := _f(a.get(f"learned_coast_{m}"))) is not None:
+                    self._coast[m] = max(0.0, min(COAST_MAX, c))
+            self._last_overshoot = _f(a.get("last_overshoot"))
             if isinstance(a.get("secondary_heat_on"), list):
                 self._sec_owned = {e for e in a["secondary_heat_on"] if e in self._sec}
         else:
@@ -433,6 +454,14 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
             "cool_session_start_ts": self._cool_since,
             "last_cool_session_minutes": self._last_cool_min,
             "dry_cycle_last_result": self._dry_result,
+            "soft_approach": self._approach,
+            "approach_active": self._approach_on is not None,
+            "approach_setpoint": self._approach_sp if self._approach_on else None,
+            "unit_bias_heat": self._bias["heat"],
+            "unit_bias_cool": self._bias["cool"],
+            "learned_coast_heat": self._coast["heat"],
+            "learned_coast_cool": self._coast["cool"],
+            "last_overshoot": self._last_overshoot,
             "secondary_heaters": self._sec,
             "secondary_heat_active": bool(self._sec_owned),
             "secondary_heat_on": sorted(self._sec_owned),
@@ -778,19 +807,19 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
         if mode == HVACMode.HEAT:
             target = self._attr_target_temperature
             if umode == "heat":
-                return idle if t >= target else "heat"
+                return idle if t >= target - self._eff_coast("heat") else "heat"
             return "heat" if t <= target - band else idle
         if mode == HVACMode.COOL:
             target = self._attr_target_temperature
             if umode == "cool":
-                return idle if t <= target else "cool"
+                return idle if t <= target + self._eff_coast("cool") else "cool"
             return "cool" if t >= target + band else idle
         # heat_cool
         low, high = self._low, self._high
         if umode == "heat":
-            return idle if t >= low else "heat"
+            return idle if t >= low - self._eff_coast("heat") else "heat"
         if umode == "cool":
-            return idle if t <= high else "cool"
+            return idle if t <= high + self._eff_coast("cool") else "cool"
         if t <= low - band:
             return "heat"
         if t >= high + band:
@@ -823,6 +852,7 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
         if self._attr_fan_mode is None and (speed := self._unit_speed()) is not None:
             self._attr_fan_mode = speed
         umode = unit.state
+        self._learn(unit)
         want = self._want(umode)
         if want not in UNIT_DRIVABLE:
             want = umode
@@ -834,6 +864,8 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
                 # Dry cycle over and the fan keeps running: back to the chosen speed.
                 await self._push_speed()
         self._dry_was_active = self._dry_active()
+        if want not in ("heat", "cool") or drying:
+            self._approach_on = None
         drive = self._drive(unit, want)
         unit_sp = _f(unit.attributes.get(ATTR_TEMPERATURE))
 
@@ -856,6 +888,10 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
             ):
                 return
             self._last_want = want
+            if umode in ("heat", "cool") and want in ("fan_only", "off") and not self._freeze \
+                    and self._room_t is not None and self._approach:
+                self._coast_watch = {"mode": umode, "t0": self._room_t, "peak": self._room_t,
+                                     "start": time.monotonic()}
             if want != "off":
                 self._cancel_push()
                 self._push_unsub = async_call_later(
@@ -868,6 +904,15 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
             )
             _LOGGER.info("%s: %s", self.entity_id, self._decision)
         elif want in ("heat", "cool") and not _close(unit_sp, drive):
+            wait = APPROACH_WRITE_S - (time.monotonic() - self._last_sp_write)
+            if self._approach_on and wait > 0:
+                self._decision = (
+                    f"[{self._attr_hvac_mode}, soft approach] room {self._room_t}: "
+                    f"unit setpoint {unit_sp} -> {drive} in {int(wait)}s"
+                )
+                self.async_write_ha_state()
+                return
+            self._last_sp_write = time.monotonic()
             if not await self._call(
                 "climate", "set_temperature", {ATTR_ENTITY_ID: self._unit, ATTR_TEMPERATURE: drive}
             ):
@@ -1012,10 +1057,86 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
         else:
             self._sec_decision = f"off: {why}"
 
+    # ---------------------------------------------------------------- soft approach
+    def _mode_target(self, mode: str) -> float | None:
+        """Room temperature being heated or cooled to, or None (e.g. freeze guard)."""
+        if self._freeze:
+            return None
+        hm = self._attr_hvac_mode
+        if mode == "heat":
+            return self._attr_target_temperature if hm == HVACMode.HEAT else (
+                self._low if hm == HVACMode.HEAT_COOL else None)
+        if mode == "cool":
+            return self._attr_target_temperature if hm == HVACMode.COOL else (
+                self._high if hm == HVACMode.HEAT_COOL else None)
+        return None
+
+    def _eff_coast(self, mode: str) -> float:
+        """Stop this early; kept under the band so the restart point stays below."""
+        if not self._approach:
+            return 0.0
+        return max(0.0, min(self._coast[mode], self._band - 0.25))
+
+    def _learn(self, unit: State) -> None:
+        """Update the unit-vs-room bias and finish a post-cutoff overshoot watch."""
+        t, now = self._room_t, time.monotonic()
+        uc = _f(unit.attributes.get("current_temperature"))
+        if t is not None and uc is not None and now - self._bias_ts >= BIAS_SAMPLE_S:
+            sample = uc - t
+            for m in ("heat", "cool"):
+                b = self._bias[m]
+                if b is None:
+                    self._bias[m] = round(sample, 2)  # seed from any reading
+                elif unit.state == m:
+                    self._bias[m] = round(b + BIAS_ALPHA * (sample - b), 2)
+            self._bias_ts = now
+        w = self._coast_watch
+        if w is None:
+            return
+        if t is not None:
+            w["peak"] = max(w["peak"], t) if w["mode"] == "heat" else min(w["peak"], t)
+        if unit.state == w["mode"] or now - w["start"] >= COAST_WATCH_S:
+            over = (w["peak"] - w["t0"]) if w["mode"] == "heat" else (w["t0"] - w["peak"])
+            over = max(0.0, min(COAST_MAX, over))
+            m = w["mode"]
+            self._coast[m] = round(self._coast[m] + COAST_ALPHA * (over - self._coast[m]), 2)
+            self._last_overshoot = round(over, 2)
+            self._coast_watch = None
+            _LOGGER.info("%s: %s overshoot %.2f, learned coast %.2f",
+                         self.entity_id, m, over, self._coast[m])
+
+    def _soft_setpoint(self, mode: str) -> float | None:
+        """Modulated unit setpoint inside the approach zone, else None (full drive)."""
+        target, t = self._mode_target(mode), self._room_t
+        bias = self._bias.get(mode)
+        if not self._approach or target is None or t is None or bias is None:
+            self._approach_on = None
+            return None
+        err = (target - t) if mode == "heat" else (t - target)  # > 0: still needed
+        if err > self._zone:
+            self._approach_on = None
+            return None
+        now = time.monotonic()
+        if self._approach_on != mode:  # entering the zone: fresh integral
+            self._integral, self._i_ts = 0.0, now
+        self._approach_on = mode
+        dt_h = (now - (self._i_ts or now)) / 3600
+        self._i_ts = now
+        lim = APPROACH_I_MAX / APPROACH_KI
+        self._integral = max(-lim, min(lim, self._integral + err * dt_h))
+        push = APPROACH_KP * err + APPROACH_KI * self._integral
+        sp = target + bias + push if mode == "heat" else target + bias - push
+        self._approach_sp = round(sp, 1)
+        return sp
+
     def _drive(self, unit: State, mode: str) -> float:
         """Max heat or max cool setpoint, kept inside what the unit accepts."""
         drive = self._heat_drive if mode == "heat" else self._cool_drive
         lo, hi = _f(unit.attributes.get("min_temp")), _f(unit.attributes.get("max_temp"))
+        if (soft := self._soft_setpoint(mode)) is not None:
+            # Never past max heat / max cool.
+            drive = min(soft, drive) if mode == "heat" else max(soft, drive)
+            drive = float(round(drive))
         # Whole degrees inside the limits: HA may round a half degree out of range.
         if hi is not None:
             drive = min(drive, float(math.floor(hi)))
@@ -1058,6 +1179,7 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
             return
         drive = self._drive(unit, unit.state)
         if not _close(_f(unit.attributes.get(ATTR_TEMPERATURE)), drive):
+            self._last_sp_write = time.monotonic()
             await self._call(
                 "climate", "set_temperature", {ATTR_ENTITY_ID: self._unit, ATTR_TEMPERATURE: drive}
             )
