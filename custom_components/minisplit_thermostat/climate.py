@@ -102,6 +102,9 @@ def _f(value: Any) -> float | None:
         return None
 
 
+
+COMPRESSOR_MODES = ("heat", "cool", "dry")  # min-cycle applies when leaving these
+
 class MiniSplitThermostat(ClimateEntity, RestoreEntity):
     _attr_has_entity_name = True
     _attr_name = None
@@ -301,7 +304,9 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
             self._cool_since = None
         elif self._cool_since is None:
             self._cool_since = unit.last_changed.timestamp()
-        if unit is not None:
+        if unit is not None and unit.state in COMPRESSOR_MODES:
+            # Only a running compressor needs its minimum run; last_changed is the
+            # conservative guess at when it started.
             self._last_switch = time.monotonic() - max(
                 0.0, (dt_now_ts() - unit.last_changed.timestamp())
             )
@@ -607,8 +612,11 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
     def _on_unit(self, event: Event[EventStateChangedData]) -> None:
         old: State | None = event.data["old_state"]
         new: State | None = event.data["new_state"]
+        gone = (STATE_UNAVAILABLE, STATE_UNKNOWN)
         if new is not None and old is not None and new.state != old.state:
-            self._last_switch = time.monotonic()
+            if old.state not in gone and new.state not in gone:
+                # A real mode change (not the unit dropping off and coming back).
+                self._last_switch = time.monotonic()
             if new.state == "cool":
                 self._cool_since = dt_now_ts()
             elif old.state == "cool" and new.state not in (STATE_UNAVAILABLE, STATE_UNKNOWN):
@@ -835,7 +843,7 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
                 not user
                 and not self._freeze
                 and not drying
-                and umode in UNIT_DRIVABLE
+                and umode in COMPRESSOR_MODES  # starting from fan_only/off never waits
                 and since < self._min_cycle_s
             ):
                 self._decision = (
