@@ -58,7 +58,7 @@ from .const import (
     CONF_AWAY_HIGH, CONF_AWAY_LOW, CONF_BAND, CONF_COOL_DRIVE, CONF_FREEZE_OFF,
     CONF_FREEZE_ON, CONF_HEAT_DRIVE, CONF_MAX_TEMP, CONF_MIN_CYCLE, CONF_MIN_TEMP,
     CONF_DRY, CONF_DRY_MIN_COOL, CONF_DRY_MINUTES, CONF_DRY_SPEED,
-    CONF_APPROACH, CONF_APPROACH_ZONE, APPROACH_I_MAX, APPROACH_KI, APPROACH_KP,
+    CONF_APPROACH, CONF_APPROACH_ZONE, CONF_SENSOR_OFFSET, APPROACH_I_MAX, APPROACH_KI, APPROACH_KP,
     APPROACH_WRITE_S, BIAS_ALPHA, BIAS_SAMPLE_S, COAST_ALPHA, COAST_MAX, COAST_WATCH_S,
     CONF_FAN_SELECT, CONF_REMOTE_SYNC, CONF_SEC_START, CONF_SEC_STOP, CONF_SECONDARY,
     CONF_SPEED_MAP, CONF_SENSOR, CONF_UNIT, DEFAULT_HIGH, DEFAULT_LOW,
@@ -135,6 +135,7 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
         self._unit: str = entry.data[CONF_UNIT]
         self._sensor: str = entry.data[CONF_SENSOR]
         opts = {**DEFAULTS, **entry.options}
+        self._offset = float(opts[CONF_SENSOR_OFFSET])  # added to every room reading
         self._heat_drive = float(opts[CONF_HEAT_DRIVE])
         self._cool_drive = float(opts[CONF_COOL_DRIVE])
         self._band = float(opts[CONF_BAND])
@@ -265,6 +266,8 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
         on = self._approach_on is not None
         return {
             "room_error": self._room_error(),
+            "room_raw": self._raw_room(),
+            "room_corrected": self._room_t,
             "unit_setpoint": _f(ua.get(ATTR_TEMPERATURE)),
             "unit_temperature": _f(ua.get("current_temperature")),
             "approach_setpoint": self._approach_sp if on else None,
@@ -281,6 +284,7 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
             "dry_cycle_active": self._dry_active(),
             "freeze_guard": self._freeze,
             "tuning": {
+                "sensor_offset": self._offset,
                 "soft_approach": self._approach, "approach_zone": self._zone,
                 "kp": APPROACH_KP, "ki_per_hour": APPROACH_KI, "i_max": APPROACH_I_MAX,
                 "band": self._band, "heat_drive": self._heat_drive, "cool_drive": self._cool_drive,
@@ -353,7 +357,9 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
                 self._dry_result = a["dry_cycle_last_result"]
             for m in ("heat", "cool"):
                 if (b := _f(a.get(f"unit_bias_{m}"))) is not None:
-                    self._bias[m] = b
+                    # Learned against the room as corrected then; shift to today's offset.
+                    was = _f(a.get("sensor_offset")) or 0.0
+                    self._bias[m] = round(b + was - self._offset, 2)
                 if (c := _f(a.get(f"learned_coast_{m}"))) is not None:
                     self._coast[m] = max(0.0, min(COAST_MAX, c))
             self._last_overshoot = _f(a.get("last_overshoot"))
@@ -491,6 +497,8 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
         return {
             "unit_entity": self._unit,
             "sensor_entity": self._sensor,
+            "sensor_offset": self._offset,
+            "sensor_raw": self._raw_room(),
             "unit_mode": unit.state if unit else None,
             "range_low": self._low,
             "range_high": self._high,
@@ -678,6 +686,11 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
 
     # ---------------------------------------------------------------- events
     def _read_sensor(self) -> float | None:
+        raw = self._raw_room()
+        return None if raw is None else round(raw + self._offset, 2)
+
+    def _raw_room(self) -> float | None:
+        """The sensor's own reading, before the offset."""
         s = self.hass.states.get(self._sensor)
         return _f(s.state) if s is not None else None
 
@@ -1022,7 +1035,7 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
         seen = getattr(s, "last_reported", None) or s.last_updated
         if dt_now_ts() - seen.timestamp() > SENSOR_STALE_S:
             return None
-        return t
+        return round(t + self._offset, 2)
 
     def _heat_target(self, t: float) -> float | None:
         """The temperature being heated to now, or None when not heating."""

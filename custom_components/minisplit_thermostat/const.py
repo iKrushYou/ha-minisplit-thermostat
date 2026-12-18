@@ -26,6 +26,7 @@ CONF_DRY_MINUTES = "dry_minutes"
 CONF_DRY_SPEED = "dry_fan_speed"
 CONF_APPROACH = "soft_approach"
 CONF_APPROACH_ZONE = "approach_zone"
+CONF_SENSOR_OFFSET = "sensor_offset"
 
 DEFAULTS = {
     CONF_HEAT_DRIVE: 88.0,
@@ -49,6 +50,7 @@ DEFAULTS = {
     CONF_DRY_SPEED: "Low",
     CONF_APPROACH: True,
     CONF_APPROACH_ZONE: 2.0,
+    CONF_SENSOR_OFFSET: 0.0,
 }
 
 DEFAULT_TARGET = 68.0
