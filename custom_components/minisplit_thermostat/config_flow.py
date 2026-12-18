@@ -14,7 +14,7 @@ from .const import (
     CONF_AWAY_HIGH, CONF_AWAY_LOW, CONF_BAND, CONF_COOL_DRIVE, CONF_FREEZE_OFF,
     CONF_FREEZE_ON, CONF_HEAT_DRIVE, CONF_MAX_TEMP, CONF_MIN_CYCLE, CONF_MIN_TEMP,
     CONF_DRY, CONF_DRY_MIN_COOL, CONF_DRY_MINUTES, CONF_DRY_SPEED,
-    CONF_APPROACH, CONF_APPROACH_ZONE, CONF_FAN_SELECT, CONF_REMOTE_SYNC, CONF_SEC_START, CONF_SEC_STOP, CONF_SECONDARY,
+    CONF_APPROACH, CONF_APPROACH_ZONE, CONF_SENSOR_OFFSET, CONF_FAN_SELECT, CONF_REMOTE_SYNC, CONF_SEC_START, CONF_SEC_STOP, CONF_SECONDARY,
     CONF_SENSOR, CONF_SPEED_MAP, CONF_UNIT, DEFAULTS,
     DOMAIN,
 )
@@ -43,6 +43,7 @@ def _tuning_schema(
             ): selector.TextSelector(selector.TextSelectorConfig(multiline=True)),
             vol.Required(CONF_HEAT_DRIVE, default=g(CONF_HEAT_DRIVE)): _num(50, 95, 1, tu),
             vol.Required(CONF_COOL_DRIVE, default=g(CONF_COOL_DRIVE)): _num(55, 90, 1, tu),
+            vol.Required(CONF_SENSOR_OFFSET, default=g(CONF_SENSOR_OFFSET)): _num(-10, 10, 0.1, tu),
             vol.Required(CONF_BAND, default=g(CONF_BAND)): _num(0, 5, 0.5, tu),
             vol.Required(CONF_MIN_CYCLE, default=g(CONF_MIN_CYCLE)): _num(0, 60, 1, "min"),
             vol.Required(CONF_APPROACH, default=g(CONF_APPROACH)): selector.BooleanSelector(),

@@ -34,7 +34,8 @@
           "dry_minutes": "Dry cycle length (minutes)",
           "dry_fan_speed": "Dry cycle fan speed",
           "soft_approach": "Soft approach near the target",
-          "approach_zone": "Soft approach zone (degrees from target)"
+          "approach_zone": "Soft approach zone (degrees from target)",
+          "sensor_offset": "Room sensor offset: degrees added to the room sensor's reading (use a minus sign if it reads high)"
         },
         "description": "Fan speeds: one per line as Shown=Unit speed (e.g. High=Strong). Leave empty to show all of the unit's speeds. This unit's speeds: {speeds}. Secondary heaters help the mini-split when the room is far below the heating target (Heat, Heat/Cool low, Away or freeze guard). They never run with the room at 80° or above, or without a room reading. Dry cycle: after a cooling run of at least the set time ends, the unit runs fan-only at the dry speed for the set length (also after turning the thermostat Off), to dry the coil and help prevent mold. Heating or renewed cooling cancels it."
       }
@@ -79,7 +80,8 @@
           "dry_minutes": "Dry cycle length (minutes)",
           "dry_fan_speed": "Dry cycle fan speed",
           "soft_approach": "Soft approach near the target",
-          "approach_zone": "Soft approach zone (degrees from target)"
+          "approach_zone": "Soft approach zone (degrees from target)",
+          "sensor_offset": "Room sensor offset: degrees added to the room sensor's reading (use a minus sign if it reads high)"
         },
         "description": "Fan speeds: one per line as Shown=Unit speed (e.g. High=Strong). Leave empty to show all of the unit's speeds. This unit's speeds: {speeds}. Secondary heaters help the mini-split when the room is far below the heating target (Heat, Heat/Cool low, Away or freeze guard). They never run with the room at 80° or above, or without a room reading. Dry cycle: after a cooling run of at least the set time ends, the unit runs fan-only at the dry speed for the set length (also after turning the thermostat Off), to dry the coil and help prevent mold. Heating or renewed cooling cancels it."
       }

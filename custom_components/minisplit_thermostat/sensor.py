@@ -13,6 +13,8 @@ from .debug import DebugEntity
 # key, name, icon, numeric
 SENSORS = [
     ("room_error", "Room error", "mdi:delta", True),
+    ("room_raw", "Room reading (raw)", "mdi:thermometer", True),
+    ("room_corrected", "Room reading (corrected)", "mdi:thermometer-check", True),
     ("unit_setpoint", "Unit setpoint", "mdi:thermostat", True),
     ("unit_temperature", "Unit reading", "mdi:thermometer-lines", True),
     ("approach_setpoint", "Soft approach setpoint", "mdi:thermostat-auto", True),
