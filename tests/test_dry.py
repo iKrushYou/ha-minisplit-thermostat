@@ -93,3 +93,96 @@ async def test_restart_mid_cycle_resumes(hass, setup):
     assert ent._dry_until == until and ent._dry_active()
     await tick(hass, ent)
     assert unit.hvac_mode == "fan_only" and unit.fan_mode == "low"
+
+
+async def dry_running(hass, unit):
+    ent = await cool_for(hass, unit, 30)
+    await room(hass, 71.5)
+    later(hass, 12); await hass.async_block_till_done()
+    assert unit.hvac_mode == "fan_only" and unit.fan_mode == "low" and ent._dry_active()
+    assert ent._dry_confirmed
+    return ent
+
+
+async def test_remote_mode_change_in_first_90s_cancels(hass, setup):
+    unit, _ = setup
+    ent = await dry_running(hass, unit)
+    unit.remote(mode="cool")                          # well inside 90 s of our commands
+    await hass.async_block_till_done()
+    a = hass.states.get(W).attributes
+    assert not a["dry_cycle_active"] and a["dry_cycle_until"] is None
+    assert a["dry_cycle_last_result"].startswith("cancelled: unit changed by remote (mode cool")
+    assert hass.states.get(W).state == "cool"          # remote mode copied; room 71.5 < 72: idle
+    assert unit.hvac_mode == "fan_only" and unit.fan_mode == "low"   # Fan keep on, user's speed (Low)
+
+
+async def test_remote_off_cancels_and_thermostat_off(hass, setup):
+    unit, _ = setup
+    ent = await dry_running(hass, unit)
+    unit.remote(mode="off")
+    await hass.async_block_till_done()
+    assert hass.states.get(W).state == "off" and unit.hvac_mode == "off"
+    assert not ent._dry_active()
+
+
+async def test_remote_fan_speed_cancels_and_is_kept(hass, setup):
+    unit, _ = setup
+    ent = await dry_running(hass, unit)
+    unit._attr_fan_mode = "high"; unit.async_write_ha_state()
+    await hass.async_block_till_done()
+    assert not ent._dry_active()
+    assert hass.states.get(W).attributes["fan_mode"] == "High" and unit.fan_mode == "high"
+    assert unit.hvac_mode == "fan_only"
+
+
+async def test_remote_setpoint_cancels(hass, setup):
+    unit, _ = setup
+    ent = await dry_running(hass, unit)
+    unit.remote(temp=75)
+    await hass.async_block_till_done()
+    assert not ent._dry_active()
+    assert "setpoint 75" in hass.states.get(W).attributes["dry_cycle_last_result"]
+
+
+async def test_slow_unit_reporting_late_is_not_a_cancel(hass, setup):
+    unit, _ = setup
+    real_mode, real_fan = unit.async_set_hvac_mode, unit.async_set_fan_mode
+    from homeassistant.helpers.event import async_call_later
+
+    async def slow_mode(hvac_mode):
+        unit.calls.append(("mode", hvac_mode))
+        async def report(_now):
+            unit._attr_fan_mode = "auto"; unit.async_write_ha_state()   # an in-between report
+            await real_mode(hvac_mode)
+        async_call_later(hass, 8, report)
+
+    async def slow_fan(fan_mode):
+        unit.calls.append(("fan", fan_mode))
+        async def report(_now):
+            await real_fan(fan_mode)
+        async_call_later(hass, 4, report)
+    ent = await cool_for(hass, unit, 30)
+    unit.async_set_hvac_mode, unit.async_set_fan_mode = slow_mode, slow_fan
+    await room(hass, 71.5)
+    for s in (5, 9, 14, 20, 26):
+        later(hass, s); await hass.async_block_till_done()
+    assert unit.hvac_mode == "fan_only" and unit.fan_mode == "low"
+    assert ent._dry_active() and ent._dry_confirmed
+
+
+async def test_thermostat_change_cancels_and_applies(hass, setup):
+    unit, _ = setup
+    ent = await dry_running(hass, unit)
+    await svc(hass, "set_fan_mode", fan_mode="Medium")
+    assert not ent._dry_active() and unit.fan_mode == "medium"
+    assert hass.states.get(W).attributes["dry_cycle_last_result"].startswith("cancelled: thermostat fan speed")
+
+
+async def test_restart_after_cancel_does_not_resume(hass, setup):
+    unit, entry = setup
+    ent = await dry_running(hass, unit)
+    unit.remote(temp=75); await hass.async_block_till_done()
+    await hass.config_entries.async_reload(entry.entry_id); await hass.async_block_till_done()
+    ent = ent_of(hass)
+    assert not ent._dry_active()
+    assert hass.states.get(W).attributes["dry_cycle_last_result"].startswith("cancelled")
