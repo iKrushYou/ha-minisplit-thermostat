@@ -172,6 +172,8 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
         self._i_ts: float | None = None   # monotonic time of the last integral step
         self._approach_on: str | None = None  # mode being modulated now
         self._approach_sp: float | None = None
+        self._approach_p: float | None = None
+        self._approach_i: float | None = None
         self._last_sp_write = float("-inf")
         self._cool_since: float | None = None  # wall time the unit started cooling
         self._dry_until = 0.0  # wall time the dry cycle ends
@@ -239,6 +241,58 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
     def async_write_ha_state(self) -> None:
         self._publish()
         super().async_write_ha_state()
+        if self.hass is not None:
+            self._shared.set_debug(self.debug_values())
+
+    def _room_error(self) -> float | None:
+        """Target minus room for what the thermostat is holding to (0 inside a range)."""
+        t, m = self._room_t, self._attr_hvac_mode
+        if t is None:
+            return None
+        if m in (HVACMode.HEAT, HVACMode.COOL):
+            return round(self._attr_target_temperature - t, 2)
+        if m == HVACMode.HEAT_COOL:
+            if t < self._low:
+                return round(self._low - t, 2)
+            if t > self._high:
+                return round(self._high - t, 2)
+            return 0.0
+        return None
+
+    def debug_values(self) -> dict[str, Any]:
+        unit = self.hass.states.get(self._unit)
+        ua = unit.attributes if unit else {}
+        on = self._approach_on is not None
+        return {
+            "room_error": self._room_error(),
+            "unit_setpoint": _f(ua.get(ATTR_TEMPERATURE)),
+            "unit_temperature": _f(ua.get("current_temperature")),
+            "approach_setpoint": self._approach_sp if on else None,
+            "approach_p": self._approach_p if on else None,
+            "approach_i": self._approach_i if on else None,
+            "unit_bias_heat": self._bias["heat"],
+            "unit_bias_cool": self._bias["cool"],
+            "learned_coast_heat": self._coast["heat"],
+            "learned_coast_cool": self._coast["cool"],
+            "last_overshoot": self._last_overshoot,
+            "last_decision": self._decision,
+            "approach_active": on,
+            "secondary_heat_active": bool(self._sec_owned),
+            "dry_cycle_active": self._dry_active(),
+            "freeze_guard": self._freeze,
+            "tuning": {
+                "soft_approach": self._approach, "approach_zone": self._zone,
+                "kp": APPROACH_KP, "ki_per_hour": APPROACH_KI, "i_max": APPROACH_I_MAX,
+                "band": self._band, "heat_drive": self._heat_drive, "cool_drive": self._cool_drive,
+                "min_cycle_minutes": self._min_cycle_s / 60,
+                "freeze_on": self._freeze_on, "freeze_off": self._freeze_off,
+                "away_low": self._away_low, "away_high": self._away_high,
+                "secondary_heaters": self._sec, "secondary_start_gap": self._sec_start,
+                "secondary_stop_gap": self._sec_stop, "dry_cycle": self._dry,
+                "dry_min_cool_minutes": self._dry_min_cool_s / 60,
+                "dry_minutes": self._dry_s / 60, "dry_fan_speed": self._dry_speed,
+            },
+        }
 
     def _cancel_push(self) -> None:
         if self._push_unsub is not None:
@@ -1124,6 +1178,8 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
         self._i_ts = now
         lim = APPROACH_I_MAX / APPROACH_KI
         self._integral = max(-lim, min(lim, self._integral + err * dt_h))
+        self._approach_p = round(APPROACH_KP * err, 2)
+        self._approach_i = round(APPROACH_KI * self._integral, 2)
         push = APPROACH_KP * err + APPROACH_KI * self._integral
         sp = target + bias + push if mode == "heat" else target + bias - push
         self._approach_sp = round(sp, 1)
