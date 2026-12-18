@@ -55,7 +55,7 @@ def _tuning_schema(
             vol.Optional(
                 CONF_SECONDARY, description={"suggested_value": cur.get(CONF_SECONDARY) or []}
             ): selector.EntitySelector(
-                selector.EntitySelectorConfig(domain=["switch", "input_boolean"], multiple=True)
+                selector.EntitySelectorConfig(domain=["switch", "input_boolean", "climate"], multiple=True)
             ),
             vol.Required(CONF_SEC_START, default=g(CONF_SEC_START)): _num(1, 30, 0.5, tu),
             vol.Required(CONF_SEC_STOP, default=g(CONF_SEC_STOP)): _num(0, 29, 0.5, tu),

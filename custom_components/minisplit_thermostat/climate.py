@@ -40,6 +40,7 @@ from homeassistant.const import (
     CONF_NAME,
     STATE_UNAVAILABLE,
     STATE_UNKNOWN,
+    UnitOfTemperature,
 )
 from homeassistant.core import Event, EventStateChangedData, HomeAssistant, State, callback
 from homeassistant.exceptions import HomeAssistantError
@@ -872,9 +873,39 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
         self.async_write_ha_state()
 
     # ---------------------------------------------------------------- secondary heat
+    def _idle_setpoint(self, s: State) -> float:
+        """Setpoint a heater thermostat is parked at when not needed (frost guard)."""
+        f = self.hass.config.units.temperature_unit == UnitOfTemperature.FAHRENHEIT
+        lo = _f(s.attributes.get("min_temp"))
+        return max(45.0 if f else 7.0, lo if lo is not None else -1000.0)
+
     def _is_on(self, entity_id: str) -> bool:
         s = self.hass.states.get(entity_id)
-        return s is not None and s.state == "on"
+        if s is None:
+            return False
+        if entity_id.startswith("climate."):
+            # A heater thermostat counts as on when heating above its parked setpoint.
+            t = _f(s.attributes.get(ATTR_TEMPERATURE))
+            return s.state == "heat" and t is not None and t > self._idle_setpoint(s) + 0.5
+        return s.state == "on"
+
+    async def _set_heater(self, entity_id: str, on: bool, target: float | None) -> None:
+        """Heater thermostat: on = Heat at the target, off = Heat at the frost-guard setpoint."""
+        s = self.hass.states.get(entity_id)
+        if s is None:
+            raise HomeAssistantError(f"{entity_id} not found")
+        idle = self._idle_setpoint(s)
+        want = idle
+        if on and target is not None:
+            hi = _f(s.attributes.get("max_temp"))
+            want = max(idle + 1, min(hi if hi is not None else target, target))
+        if s.state == "heat" and _f(s.attributes.get(ATTR_TEMPERATURE)) == want:
+            return
+        await self.hass.services.async_call(
+            "climate", "set_temperature",
+            {ATTR_ENTITY_ID: entity_id, ATTR_HVAC_MODE: "heat", ATTR_TEMPERATURE: want},
+            blocking=True,
+        )
 
     def _fresh_room(self) -> float | None:
         """Room temperature, or None if the sensor is missing or hasn't reported lately."""
@@ -897,9 +928,12 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
             return self._low
         return None
 
-    async def _switch(self, entities: list[str], on: bool) -> bool:
+    async def _switch(self, entities: list[str], on: bool, target: float | None = None) -> bool:
         try:
-            for domain in sorted({e.split(".")[0] for e in entities}):
+            for e in entities:
+                if e.startswith("climate."):
+                    await self._set_heater(e, on, target)
+            for domain in sorted({e.split(".")[0] for e in entities} - {"climate"}):
                 await self.hass.services.async_call(
                     domain, "turn_on" if on else "turn_off",
                     {ATTR_ENTITY_ID: [e for e in entities if e.startswith(domain + ".")]},
@@ -949,6 +983,9 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
                 self._sec_decision = (
                     f"{'on' if self._sec_owned else 'off'}: room {t}, target {target}, gap {gap}"
                 )
+                # Heater thermostats we run follow a changed target.
+                if heaters := [e for e in self._sec_owned if e.startswith("climate.")]:
+                    await self._switch(heaters, True, target)
                 return
         if turn_off:
             if await self._switch(turn_off, False):
@@ -958,7 +995,7 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
                 _LOGGER.info("%s: secondary heat %s", self.entity_id, self._sec_decision)
             self.async_write_ha_state()
         elif turn_on:
-            if await self._switch(turn_on, True):
+            if await self._switch(turn_on, True, target):
                 self._sec_owned |= set(turn_on)
                 self._sec_changed = time.monotonic()
                 self._sec_decision = f"on {turn_on}: {why}"
