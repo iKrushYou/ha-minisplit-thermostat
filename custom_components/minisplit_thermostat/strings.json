@@ -28,9 +28,13 @@
           "remote_sync": "Copy changes made with the remote",
           "secondary_heaters": "Secondary heaters (e.g. baseboard relays; optional)",
           "secondary_start_gap": "Secondary heat: turn on when the room is this far below the heating target",
-          "secondary_stop_gap": "Secondary heat: turn off when the gap shrinks to"
+          "secondary_stop_gap": "Secondary heat: turn off when the gap shrinks to",
+          "dry_cycle": "Dry cycle after cooling (runs the fan to dry the coil)",
+          "dry_min_cool_minutes": "Dry cycle: only after cooling for at least",
+          "dry_minutes": "Dry cycle length",
+          "dry_fan_speed": "Dry cycle fan speed"
         },
-        "description": "Fan speeds: one per line as Shown=Unit speed (e.g. High=Strong). Leave empty to show all of the unit's speeds. This unit's speeds: {speeds}. Secondary heaters help the mini-split when the room is far below the heating target (Heat, Heat/Cool low, Away or freeze guard). They never run with the room at 80° or above, or without a room reading."
+        "description": "Fan speeds: one per line as Shown=Unit speed (e.g. High=Strong). Leave empty to show all of the unit's speeds. This unit's speeds: {speeds}. Secondary heaters help the mini-split when the room is far below the heating target (Heat, Heat/Cool low, Away or freeze guard). They never run with the room at 80° or above, or without a room reading. Dry cycle: after a cooling run of at least the set time ends, the unit runs fan-only at the dry speed for the set length (also after turning the thermostat Off), to dry the coil and help prevent mold. Heating or renewed cooling cancels it."
       }
     },
     "error": {
@@ -40,7 +44,8 @@
       "range_order": "The highest target must be above the lowest.",
       "speed_map_format": "Fan speed list: {problem}. Use one Shown=Unit speed per line.",
       "speed_map_unknown": "The unit has no fan speed named: {problem}. It has: {speeds}.",
-      "secondary_order": "The secondary heat stop gap must be smaller than the start gap."
+      "secondary_order": "The secondary heat stop gap must be smaller than the start gap.",
+      "dry_speed_unknown": "Pick one of the shown fan speeds: {problem}."
     },
     "abort": {
       "already_configured": "That mini-split is already wrapped."
@@ -66,9 +71,13 @@
           "remote_sync": "Copy changes made with the remote",
           "secondary_heaters": "Secondary heaters (e.g. baseboard relays; optional)",
           "secondary_start_gap": "Secondary heat: turn on when the room is this far below the heating target",
-          "secondary_stop_gap": "Secondary heat: turn off when the gap shrinks to"
+          "secondary_stop_gap": "Secondary heat: turn off when the gap shrinks to",
+          "dry_cycle": "Dry cycle after cooling (runs the fan to dry the coil)",
+          "dry_min_cool_minutes": "Dry cycle: only after cooling for at least",
+          "dry_minutes": "Dry cycle length",
+          "dry_fan_speed": "Dry cycle fan speed"
         },
-        "description": "Fan speeds: one per line as Shown=Unit speed (e.g. High=Strong). Leave empty to show all of the unit's speeds. This unit's speeds: {speeds}. Secondary heaters help the mini-split when the room is far below the heating target (Heat, Heat/Cool low, Away or freeze guard). They never run with the room at 80° or above, or without a room reading."
+        "description": "Fan speeds: one per line as Shown=Unit speed (e.g. High=Strong). Leave empty to show all of the unit's speeds. This unit's speeds: {speeds}. Secondary heaters help the mini-split when the room is far below the heating target (Heat, Heat/Cool low, Away or freeze guard). They never run with the room at 80° or above, or without a room reading. Dry cycle: after a cooling run of at least the set time ends, the unit runs fan-only at the dry speed for the set length (also after turning the thermostat Off), to dry the coil and help prevent mold. Heating or renewed cooling cancels it."
       }
     },
     "error": {
@@ -78,7 +87,8 @@
       "range_order": "The highest target must be above the lowest.",
       "speed_map_format": "Fan speed list: {problem}. Use one Shown=Unit speed per line.",
       "speed_map_unknown": "The unit has no fan speed named: {problem}. It has: {speeds}.",
-      "secondary_order": "The secondary heat stop gap must be smaller than the start gap."
+      "secondary_order": "The secondary heat stop gap must be smaller than the start gap.",
+      "dry_speed_unknown": "Pick one of the shown fan speeds: {problem}."
     }
   },
   "entity": {

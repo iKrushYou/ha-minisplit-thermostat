@@ -20,6 +20,10 @@ CONF_SPEED_MAP = "speed_map"
 CONF_SECONDARY = "secondary_heaters"
 CONF_SEC_START = "secondary_start_gap"
 CONF_SEC_STOP = "secondary_stop_gap"
+CONF_DRY = "dry_cycle"
+CONF_DRY_MIN_COOL = "dry_min_cool_minutes"
+CONF_DRY_MINUTES = "dry_minutes"
+CONF_DRY_SPEED = "dry_fan_speed"
 
 DEFAULTS = {
     CONF_HEAT_DRIVE: 88.0,
@@ -37,6 +41,10 @@ DEFAULTS = {
     CONF_SPEED_MAP: "Auto=Auto\nLow=Low\nMedium=Medium\nHigh=High",
     CONF_SEC_START: 8.0,
     CONF_SEC_STOP: 6.0,
+    CONF_DRY: True,
+    CONF_DRY_MIN_COOL: 10,
+    CONF_DRY_MINUTES: 15,
+    CONF_DRY_SPEED: "Low",
 }
 
 DEFAULT_TARGET = 68.0

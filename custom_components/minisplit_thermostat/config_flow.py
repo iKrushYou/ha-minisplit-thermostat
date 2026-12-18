@@ -13,6 +13,7 @@ from homeassistant.helpers import selector
 from .const import (
     CONF_AWAY_HIGH, CONF_AWAY_LOW, CONF_BAND, CONF_COOL_DRIVE, CONF_FREEZE_OFF,
     CONF_FREEZE_ON, CONF_HEAT_DRIVE, CONF_MAX_TEMP, CONF_MIN_CYCLE, CONF_MIN_TEMP,
+    CONF_DRY, CONF_DRY_MIN_COOL, CONF_DRY_MINUTES, CONF_DRY_SPEED,
     CONF_FAN_SELECT, CONF_REMOTE_SYNC, CONF_SEC_START, CONF_SEC_STOP, CONF_SECONDARY,
     CONF_SENSOR, CONF_SPEED_MAP, CONF_UNIT, DEFAULTS,
     DOMAIN,
@@ -27,7 +28,7 @@ def _num(lo, hi, step=1.0, unit=None):
     return selector.NumberSelector(selector.NumberSelectorConfig(**cfg))
 
 
-def _tuning_schema(cur: dict[str, Any]) -> vol.Schema:
+def _tuning_schema(cur: dict[str, Any], shown: list[str] | None = None) -> vol.Schema:
     g = lambda k: cur.get(k, DEFAULTS[k])  # noqa: E731
     fan_sel = {"suggested_value": cur.get(CONF_FAN_SELECT)} if cur.get(CONF_FAN_SELECT) else {}
     return vol.Schema(
@@ -56,6 +57,16 @@ def _tuning_schema(cur: dict[str, Any]) -> vol.Schema:
             ),
             vol.Required(CONF_SEC_START, default=g(CONF_SEC_START)): _num(1, 30, 0.5),
             vol.Required(CONF_SEC_STOP, default=g(CONF_SEC_STOP)): _num(0, 29, 0.5),
+            vol.Required(CONF_DRY, default=g(CONF_DRY)): selector.BooleanSelector(),
+            vol.Required(CONF_DRY_MIN_COOL, default=g(CONF_DRY_MIN_COOL)): _num(1, 120, 1, "min"),
+            vol.Required(CONF_DRY_MINUTES, default=g(CONF_DRY_MINUTES)): _num(1, 120, 1, "min"),
+            vol.Required(CONF_DRY_SPEED, default=g(CONF_DRY_SPEED)): (
+                selector.SelectSelector(selector.SelectSelectorConfig(
+                    options=list(dict.fromkeys([*(shown or []), g(CONF_DRY_SPEED)])),
+                    mode=selector.SelectSelectorMode.DROPDOWN,
+                ))
+                if shown else selector.TextSelector()
+            ),
         }
     )
 
@@ -66,6 +77,17 @@ def _raw_speeds(hass: HomeAssistant, unit: str, fan_select: str | None) -> list[
         return list(s.attributes.get("options") or []) if s else []
     s = hass.states.get(unit)
     return list(s.attributes.get("fan_modes") or []) if s else []
+
+
+def _shown(raw: list[str], speed_map: str) -> list[str]:
+    """Fan speeds the thermostat shows for this unit and mapping."""
+    try:
+        pairs = parse_speed_map(speed_map or "")
+    except ValueError:
+        return []
+    if not pairs:
+        return raw
+    return [s for s, u in pairs if not raw or resolve(u, raw)]
 
 
 def _check(
@@ -92,6 +114,14 @@ def _check(
     if data[CONF_AWAY_HIGH] <= data[CONF_AWAY_LOW]:
         errors[CONF_AWAY_HIGH] = "away_order"
     data[CONF_SECONDARY] = list(data.get(CONF_SECONDARY) or [])
+    if CONF_SPEED_MAP not in errors and data.get(CONF_DRY_SPEED):
+        shown = _shown(raw, data[CONF_SPEED_MAP])
+        match = next((x for x in shown if x.lower() == data[CONF_DRY_SPEED].lower()), None)
+        if match:
+            data[CONF_DRY_SPEED] = match
+        elif shown:
+            errors[CONF_DRY_SPEED] = "dry_speed_unknown"
+            placeholders["problem"] = ", ".join(shown)
     if data[CONF_SEC_STOP] >= data[CONF_SEC_START]:
         errors[CONF_SEC_STOP] = "secondary_order"
     if data[CONF_MAX_TEMP] <= data[CONF_MIN_TEMP]:
@@ -137,8 +167,12 @@ class MiniSplitThermostatConfigFlow(ConfigFlow, domain=DOMAIN):
                 return self.async_create_entry(
                     title=self._data[CONF_NAME], data=self._data, options=user_input
                 )
+        shown = _shown(
+            _raw_speeds(self.hass, self._data[CONF_UNIT], (user_input or {}).get(CONF_FAN_SELECT)),
+            (user_input or {}).get(CONF_SPEED_MAP, DEFAULTS[CONF_SPEED_MAP]),
+        )
         return self.async_show_form(
-            step_id="tuning", data_schema=_tuning_schema(user_input or {}), errors=errors,
+            step_id="tuning", data_schema=_tuning_schema(user_input or {}, shown), errors=errors,
             description_placeholders=ph,
         )
 
@@ -159,7 +193,11 @@ class MiniSplitThermostatOptionsFlow(OptionsFlow):
             if not errors:
                 return self.async_create_entry(data=user_input)
             cur = user_input
+        shown = _shown(
+            _raw_speeds(self.hass, unit, cur.get(CONF_FAN_SELECT)),
+            cur.get(CONF_SPEED_MAP, DEFAULTS[CONF_SPEED_MAP]),
+        )
         return self.async_show_form(
-            step_id="init", data_schema=_tuning_schema(cur), errors=errors,
+            step_id="init", data_schema=_tuning_schema(cur, shown), errors=errors,
             description_placeholders=ph,
         )

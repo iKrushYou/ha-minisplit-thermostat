@@ -10,6 +10,10 @@ unit's own fan modes.
 Optional secondary heaters (baseboard relays) help when the room is far below the
 heating target: on when the gap passes the start gap, off when it shrinks to the stop
 gap. The wrapper only turns off heaters it turned on, except for its safety rules.
+
+Dry cycle: when a cooling run of at least the set time ends, the unit runs fan-only at
+the dry speed for the set length, even if the thermostat was turned off, so the coil
+dries. Heating or renewed cooling cancels it.
 """
 from __future__ import annotations
 
@@ -47,10 +51,12 @@ from homeassistant.helpers.event import (
     async_track_time_interval,
 )
 from homeassistant.helpers.restore_state import RestoreEntity
+from homeassistant.util import dt as dt_util
 
 from .const import (
     CONF_AWAY_HIGH, CONF_AWAY_LOW, CONF_BAND, CONF_COOL_DRIVE, CONF_FREEZE_OFF,
     CONF_FREEZE_ON, CONF_HEAT_DRIVE, CONF_MAX_TEMP, CONF_MIN_CYCLE, CONF_MIN_TEMP,
+    CONF_DRY, CONF_DRY_MIN_COOL, CONF_DRY_MINUTES, CONF_DRY_SPEED,
     CONF_FAN_SELECT, CONF_REMOTE_SYNC, CONF_SEC_START, CONF_SEC_STOP, CONF_SECONDARY,
     CONF_SPEED_MAP, CONF_SENSOR, CONF_UNIT, DEFAULT_HIGH, DEFAULT_LOW,
     DEFAULT_TARGET, DEFAULTS, DOMAIN, LEGACY_FAN_MODES, OWN_CHANGE_WINDOW_S, PRESET_AWAY, PRESET_NONE,
@@ -142,6 +148,14 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
         self._sec_owned: set[str] = set()  # heaters we turned on
         self._sec_changed = float("-inf")  # monotonic time we last switched them
         self._sec_decision = "not configured" if not self._sec else "idle"
+        self._dry = bool(opts[CONF_DRY])
+        self._dry_min_cool_s = float(opts[CONF_DRY_MIN_COOL]) * 60
+        self._dry_s = float(opts[CONF_DRY_MINUTES]) * 60
+        self._dry_speed = str(opts[CONF_DRY_SPEED])
+        self._cool_since: float | None = None  # wall time the unit started cooling
+        self._dry_until = 0.0  # wall time the dry cycle ends
+        self._dry_was_active = False
+        self._last_cool_min: float | None = None
         self._shared = entry.runtime_data
         self._attr_min_temp = float(opts[CONF_MIN_TEMP])
         self._attr_max_temp = float(opts[CONF_MAX_TEMP])
@@ -222,6 +236,12 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
                 self._attr_preset_mode = a["preset_mode"]
             if isinstance(a.get("pre_away"), dict):
                 self._pre_away = a["pre_away"]
+            if (u := _f(a.get("dry_cycle_until_ts"))) is not None and u > dt_now_ts():
+                self._dry_until = u
+                self._dry_was_active = self._dry
+            if (c := _f(a.get("cool_session_start_ts"))) is not None:
+                self._cool_since = c
+            self._last_cool_min = _f(a.get("last_cool_session_minutes"))
             if isinstance(a.get("secondary_heat_on"), list):
                 self._sec_owned = {e for e in a["secondary_heat_on"] if e in self._sec}
         else:
@@ -238,6 +258,10 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
 
         self._room_t = self._read_sensor()
         unit = self.hass.states.get(self._unit)
+        if unit is None or unit.state != "cool":
+            self._cool_since = None
+        elif self._cool_since is None:
+            self._cool_since = unit.last_changed.timestamp()
         if unit is not None:
             self._last_switch = time.monotonic() - max(
                 0.0, (dt_now_ts() - unit.last_changed.timestamp())
@@ -350,6 +374,14 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
             "fan_keep": self._shared.fan_keep,
             "unit_fan_speed": self._raw_speed(),
             "last_decision": self._decision,
+            "dry_cycle_active": self._dry_active(),
+            "dry_cycle_until": (
+                dt_util.as_local(dt_util.utc_from_timestamp(self._dry_until)).isoformat()
+                if self._dry_active() else None
+            ),
+            "dry_cycle_until_ts": self._dry_until if self._dry_active() else None,
+            "cool_session_start_ts": self._cool_since,
+            "last_cool_session_minutes": self._last_cool_min,
             "secondary_heaters": self._sec,
             "secondary_heat_active": bool(self._sec_owned),
             "secondary_heat_on": sorted(self._sec_owned),
@@ -410,9 +442,14 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
 
     async def _push_speed(self) -> None:
         """Set the unit's fan speed to the chosen fan mode, if it differs."""
-        if self._attr_fan_mode is None:
+        shown = self._attr_fan_mode
+        unit = self.hass.states.get(self._unit)
+        if self._dry_active() and unit is not None and unit.state == "fan_only":
+            dry = next((m for m in self.fan_modes if m.lower() == self._dry_speed.lower()), None)
+            shown = dry if dry and self._to_raw(dry) else shown
+        if shown is None:
             return
-        want = self._to_raw(self._attr_fan_mode)
+        want = self._to_raw(shown)
         if want is None or want == self._raw_speed():
             return
         if self._fan_select:
@@ -504,6 +541,10 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
         new: State | None = event.data["new_state"]
         if new is not None and old is not None and new.state != old.state:
             self._last_switch = time.monotonic()
+            if new.state == "cool":
+                self._cool_since = dt_now_ts()
+            elif old.state == "cool" and new.state not in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+                self._end_cool()
         self.async_write_ha_state()
         if (
             not self._remote_sync
@@ -542,8 +583,48 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
             self.hass.async_create_task(self._control(user=True))
 
     # ---------------------------------------------------------------- control
+    # ---------------------------------------------------------------- dry cycle
+    def _dry_active(self) -> bool:
+        return self._dry and dt_now_ts() < self._dry_until
+
+    def _cool_long_enough(self) -> bool:
+        return (
+            self._dry
+            and self._cool_since is not None
+            and dt_now_ts() - self._cool_since >= self._dry_min_cool_s
+        )
+
+    def _end_cool(self) -> None:
+        """The unit stopped cooling: start a dry cycle if it cooled long enough."""
+        if self._cool_since is None:
+            return
+        self._last_cool_min = round((dt_now_ts() - self._cool_since) / 60, 1)
+        if self._cool_long_enough():
+            self._dry_until = dt_now_ts() + self._dry_s
+            _LOGGER.info("%s: cooled %s min, dry cycle for %s min", self.entity_id,
+                         self._last_cool_min, int(self._dry_s / 60))
+        self._cool_since = None
+
     def _want(self, umode: str) -> str:
-        """What the unit should be doing now."""
+        """What the unit should be doing now, dry cycle included."""
+        want = self._want_base(umode)
+        if want in ("heat", "cool"):
+            if want != umode or umode != "cool":
+                self._dry_until = 0.0  # heating, or cooling again: no dry cycle
+            return want
+        if want in ("off", "fan_only") and (
+            self._dry_active() or (umode == "cool" and self._cool_long_enough())
+        ):
+            return "fan_only"
+        return want
+
+    def _drying_now(self, umode: str, want: str) -> bool:
+        return want == "fan_only" and (
+            self._dry_active() or (umode == "cool" and self._cool_long_enough())
+        )
+
+    def _want_base(self, umode: str) -> str:
+        """What the unit should be doing now, before the dry cycle."""
         mode, t, band = self._attr_hvac_mode, self._room_t, self._band
         idle = "fan_only" if self._shared.fan_keep else "off"
         if t is None:
@@ -608,6 +689,11 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
         want = self._want(umode)
         if want not in UNIT_DRIVABLE:
             want = umode
+        drying = self._drying_now(umode, want)
+        if self._dry_was_active and not self._dry_active() and umode == "fan_only" == want:
+            # Dry cycle over and the fan keeps running: back to the chosen speed.
+            await self._push_speed()
+        self._dry_was_active = self._dry_active()
         drive = self._drive(unit, want)
         unit_sp = _f(unit.attributes.get(ATTR_TEMPERATURE))
 
@@ -616,6 +702,7 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
             if (
                 not user
                 and not self._freeze
+                and not drying
                 and umode in UNIT_DRIVABLE
                 and since < self._min_cycle_s
             ):
@@ -635,7 +722,8 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
                     self.hass, SETPOINT_DELAY_S, self._push_drive
                 )
             self._decision = (
-                f"[{self._attr_hvac_mode}{', freeze guard' if self._freeze else ''}] "
+                f"[{self._attr_hvac_mode}{', freeze guard' if self._freeze else ''}"
+                f"{', dry cycle' if drying else ''}] "
                 f"room {self._room_t}: unit {umode} -> {want}"
             )
             _LOGGER.info("%s: %s", self.entity_id, self._decision)
@@ -646,7 +734,10 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
                 return
             self._decision = f"unit setpoint {unit_sp} -> {drive}"
         else:
-            self._decision = f"[{self._attr_hvac_mode}] room {self._room_t}: unit stays {umode}"
+            self._decision = (
+                f"[{self._attr_hvac_mode}{', dry cycle' if drying else ''}] "
+                f"room {self._room_t}: unit stays {umode}"
+            )
         self.async_write_ha_state()
 
     # ---------------------------------------------------------------- secondary heat
