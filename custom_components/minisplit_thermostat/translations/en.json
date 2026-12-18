@@ -25,9 +25,12 @@
           "away_high": "Away: keep room below",
           "min_temp": "Lowest settable target",
           "max_temp": "Highest settable target",
-          "remote_sync": "Copy changes made with the remote"
+          "remote_sync": "Copy changes made with the remote",
+          "secondary_heaters": "Secondary heaters (e.g. baseboard relays; optional)",
+          "secondary_start_gap": "Secondary heat: turn on when the room is this far below the heating target",
+          "secondary_stop_gap": "Secondary heat: turn off when the gap shrinks to"
         },
-        "description": "Fan speeds: one per line as Shown=Unit speed (e.g. High=Strong). Leave empty to show all of the unit's speeds. This unit's speeds: {speeds}."
+        "description": "Fan speeds: one per line as Shown=Unit speed (e.g. High=Strong). Leave empty to show all of the unit's speeds. This unit's speeds: {speeds}. Secondary heaters help the mini-split when the room is far below the heating target (Heat, Heat/Cool low, Away or freeze guard). They never run with the room at 80° or above, or without a room reading."
       }
     },
     "error": {
@@ -36,7 +39,8 @@
       "away_order": "The away upper limit must be above the lower limit.",
       "range_order": "The highest target must be above the lowest.",
       "speed_map_format": "Fan speed list: {problem}. Use one Shown=Unit speed per line.",
-      "speed_map_unknown": "The unit has no fan speed named: {problem}. It has: {speeds}."
+      "speed_map_unknown": "The unit has no fan speed named: {problem}. It has: {speeds}.",
+      "secondary_order": "The secondary heat stop gap must be smaller than the start gap."
     },
     "abort": {
       "already_configured": "That mini-split is already wrapped."
@@ -59,9 +63,12 @@
           "away_high": "Away: keep room below",
           "min_temp": "Lowest settable target",
           "max_temp": "Highest settable target",
-          "remote_sync": "Copy changes made with the remote"
+          "remote_sync": "Copy changes made with the remote",
+          "secondary_heaters": "Secondary heaters (e.g. baseboard relays; optional)",
+          "secondary_start_gap": "Secondary heat: turn on when the room is this far below the heating target",
+          "secondary_stop_gap": "Secondary heat: turn off when the gap shrinks to"
         },
-        "description": "Fan speeds: one per line as Shown=Unit speed (e.g. High=Strong). Leave empty to show all of the unit's speeds. This unit's speeds: {speeds}."
+        "description": "Fan speeds: one per line as Shown=Unit speed (e.g. High=Strong). Leave empty to show all of the unit's speeds. This unit's speeds: {speeds}. Secondary heaters help the mini-split when the room is far below the heating target (Heat, Heat/Cool low, Away or freeze guard). They never run with the room at 80° or above, or without a room reading."
       }
     },
     "error": {
@@ -70,7 +77,8 @@
       "away_order": "The away upper limit must be above the lower limit.",
       "range_order": "The highest target must be above the lowest.",
       "speed_map_format": "Fan speed list: {problem}. Use one Shown=Unit speed per line.",
-      "speed_map_unknown": "The unit has no fan speed named: {problem}. It has: {speeds}."
+      "speed_map_unknown": "The unit has no fan speed named: {problem}. It has: {speeds}.",
+      "secondary_order": "The secondary heat stop gap must be smaller than the start gap."
     }
   },
   "entity": {

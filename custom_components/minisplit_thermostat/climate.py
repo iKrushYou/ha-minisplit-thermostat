@@ -6,6 +6,10 @@ room sensor and switches the unit between full heat (setpoint heat_drive), full 
 off), with a hysteresis band and a minimum time between switches. Fan mode is the
 unit's fan speed, taken from a fan-speed select entity if one is set, else from the
 unit's own fan modes.
+
+Optional secondary heaters (baseboard relays) help when the room is far below the
+heating target: on when the gap passes the start gap, off when it shrinks to the stop
+gap. The wrapper only turns off heaters it turned on, except for its safety rules.
 """
 from __future__ import annotations
 
@@ -47,9 +51,11 @@ from homeassistant.helpers.restore_state import RestoreEntity
 from .const import (
     CONF_AWAY_HIGH, CONF_AWAY_LOW, CONF_BAND, CONF_COOL_DRIVE, CONF_FREEZE_OFF,
     CONF_FREEZE_ON, CONF_HEAT_DRIVE, CONF_MAX_TEMP, CONF_MIN_CYCLE, CONF_MIN_TEMP,
-    CONF_FAN_SELECT, CONF_REMOTE_SYNC, CONF_SPEED_MAP, CONF_SENSOR, CONF_UNIT, DEFAULT_HIGH, DEFAULT_LOW,
+    CONF_FAN_SELECT, CONF_REMOTE_SYNC, CONF_SEC_START, CONF_SEC_STOP, CONF_SECONDARY,
+    CONF_SPEED_MAP, CONF_SENSOR, CONF_UNIT, DEFAULT_HIGH, DEFAULT_LOW,
     DEFAULT_TARGET, DEFAULTS, DOMAIN, LEGACY_FAN_MODES, OWN_CHANGE_WINDOW_S, PRESET_AWAY, PRESET_NONE,
-    RECENT_MODE_CHANGE_S, SETPOINT_DELAY_S, TICK_INTERVAL_S,
+    RECENT_MODE_CHANGE_S, SECONDARY_MAX_ROOM, SECONDARY_MIN_S, SENSOR_STALE_S, SETPOINT_DELAY_S,
+    TICK_INTERVAL_S,
 )
 
 from .speed import nearest_shown, parse_speed_map, resolve, speed_order
@@ -130,6 +136,12 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
         except ValueError as err:
             _LOGGER.error("Ignoring the fan speed mapping: %s", err)
             self._speed_map = []
+        self._sec: list[str] = list(opts.get(CONF_SECONDARY) or [])
+        self._sec_start = float(opts[CONF_SEC_START])
+        self._sec_stop = float(opts[CONF_SEC_STOP])
+        self._sec_owned: set[str] = set()  # heaters we turned on
+        self._sec_changed = float("-inf")  # monotonic time we last switched them
+        self._sec_decision = "not configured" if not self._sec else "idle"
         self._shared = entry.runtime_data
         self._attr_min_temp = float(opts[CONF_MIN_TEMP])
         self._attr_max_temp = float(opts[CONF_MAX_TEMP])
@@ -172,6 +184,9 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
 
     async def async_will_remove_from_hass(self) -> None:
         self._cancel_push()
+        if owned := [e for e in self._sec_owned if self._is_on(e)]:
+            _LOGGER.info("%s: unloading, secondary heat off: %s", self.entity_id, owned)
+            await self._switch(owned, False)
         await super().async_will_remove_from_hass()
 
     # ---------------------------------------------------------------- lifecycle
@@ -207,6 +222,8 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
                 self._attr_preset_mode = a["preset_mode"]
             if isinstance(a.get("pre_away"), dict):
                 self._pre_away = a["pre_away"]
+            if isinstance(a.get("secondary_heat_on"), list):
+                self._sec_owned = {e for e in a["secondary_heat_on"] if e in self._sec}
         else:
             # First start: take the unit's current mode so nothing changes abruptly.
             unit = self.hass.states.get(self._unit)
@@ -333,6 +350,10 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
             "fan_keep": self._shared.fan_keep,
             "unit_fan_speed": self._raw_speed(),
             "last_decision": self._decision,
+            "secondary_heaters": self._sec,
+            "secondary_heat_active": bool(self._sec_owned),
+            "secondary_heat_on": sorted(self._sec_owned),
+            "secondary_heat_decision": self._sec_decision,
             "pre_away": self._pre_away,
             "pre_away_mode": (self._pre_away or {}).get("hvac_mode"),
             "pre_away_target": (self._pre_away or {}).get("target"),
@@ -567,6 +588,8 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
             while True:
                 self._again = False
                 await self._control_once(user)
+                await self._secondary()
+                self.async_write_ha_state()
                 if not self._again:
                     break
                 user = True
@@ -625,6 +648,102 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
         else:
             self._decision = f"[{self._attr_hvac_mode}] room {self._room_t}: unit stays {umode}"
         self.async_write_ha_state()
+
+    # ---------------------------------------------------------------- secondary heat
+    def _is_on(self, entity_id: str) -> bool:
+        s = self.hass.states.get(entity_id)
+        return s is not None and s.state == "on"
+
+    def _fresh_room(self) -> float | None:
+        """Room temperature, or None if the sensor is missing or hasn't reported lately."""
+        s = self.hass.states.get(self._sensor)
+        if s is None or (t := _f(s.state)) is None:
+            return None
+        seen = getattr(s, "last_reported", None) or s.last_updated
+        if dt_now_ts() - seen.timestamp() > SENSOR_STALE_S:
+            return None
+        return t
+
+    def _heat_target(self, t: float) -> float | None:
+        """The temperature being heated to now, or None when not heating."""
+        mode = self._attr_hvac_mode
+        if mode != HVACMode.HEAT and (self._freeze or t < self._freeze_on):
+            return self._freeze_off
+        if mode == HVACMode.HEAT:
+            return self._attr_target_temperature
+        if mode == HVACMode.HEAT_COOL:  # includes Away
+            return self._attr_target_temperature_low
+        return None
+
+    async def _switch(self, entities: list[str], on: bool) -> bool:
+        try:
+            for domain in sorted({e.split(".")[0] for e in entities}):
+                await self.hass.services.async_call(
+                    domain, "turn_on" if on else "turn_off",
+                    {ATTR_ENTITY_ID: [e for e in entities if e.startswith(domain + ".")]},
+                    blocking=True,
+                )
+        except (HomeAssistantError, ValueError) as err:
+            _LOGGER.warning("%s: secondary heat %s %s failed: %s",
+                            self.entity_id, "on" if on else "off", entities, err)
+            self._sec_decision = f"switching {entities} failed: {err}"
+            return False
+        return True
+
+    async def _secondary(self) -> None:
+        if not self._sec:
+            return
+        # A heater someone turned off by hand is no longer ours.
+        self._sec_owned = {e for e in self._sec_owned if self._is_on(e)}
+        t = self._fresh_room()
+        on_now = [e for e in self._sec if self._is_on(e)]
+        since = time.monotonic() - self._sec_changed
+        target = self._heat_target(t) if t is not None else None
+        turn_on: list[str] = []
+        turn_off: list[str] = []
+        if t is not None and t >= SECONDARY_MAX_ROOM:
+            # Safety: off, even ones turned on by hand.
+            turn_off, why = on_now, f"room {t} at or above {SECONDARY_MAX_ROOM}"
+        elif t is None:
+            turn_off, why = sorted(self._sec_owned), "no recent room reading"
+        elif target is None:
+            turn_off, why = sorted(self._sec_owned), f"not heating ({self._attr_hvac_mode})"
+        else:
+            gap = round(target - t, 2)
+            if self._sec_owned and gap <= self._sec_stop:
+                turn_off, why = sorted(self._sec_owned), f"gap {gap} <= {self._sec_stop}"
+                if since < SECONDARY_MIN_S:
+                    self._sec_decision = f"{why}; waiting {int(SECONDARY_MIN_S - since)}s to turn off"
+                    return
+            elif not self._sec_owned and gap > self._sec_start:
+                turn_on, why = [e for e in self._sec if e not in on_now], f"gap {gap} > {self._sec_start}"
+                if since < SECONDARY_MIN_S:
+                    self._sec_decision = f"{why}; waiting {int(SECONDARY_MIN_S - since)}s to turn on"
+                    return
+                if not turn_on:
+                    self._sec_decision = f"{why}; all already on by hand"
+                    return
+            else:
+                self._sec_decision = (
+                    f"{'on' if self._sec_owned else 'off'}: room {t}, target {target}, gap {gap}"
+                )
+                return
+        if turn_off:
+            if await self._switch(turn_off, False):
+                self._sec_owned -= set(turn_off)
+                self._sec_changed = time.monotonic()
+                self._sec_decision = f"off {turn_off}: {why}"
+                _LOGGER.info("%s: secondary heat %s", self.entity_id, self._sec_decision)
+            self.async_write_ha_state()
+        elif turn_on:
+            if await self._switch(turn_on, True):
+                self._sec_owned |= set(turn_on)
+                self._sec_changed = time.monotonic()
+                self._sec_decision = f"on {turn_on}: {why}"
+                _LOGGER.info("%s: secondary heat %s", self.entity_id, self._sec_decision)
+            self.async_write_ha_state()
+        else:
+            self._sec_decision = f"off: {why}"
 
     def _drive(self, unit: State, mode: str) -> float:
         """Max heat or max cool setpoint, kept inside what the unit accepts."""

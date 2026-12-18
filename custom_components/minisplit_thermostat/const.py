@@ -17,6 +17,9 @@ CONF_MAX_TEMP = "max_temp"
 CONF_REMOTE_SYNC = "remote_sync"
 CONF_FAN_SELECT = "fan_speed_select"
 CONF_SPEED_MAP = "speed_map"
+CONF_SECONDARY = "secondary_heaters"
+CONF_SEC_START = "secondary_start_gap"
+CONF_SEC_STOP = "secondary_stop_gap"
 
 DEFAULTS = {
     CONF_HEAT_DRIVE: 88.0,
@@ -32,6 +35,8 @@ DEFAULTS = {
     CONF_REMOTE_SYNC: True,
     # Shown fan speed = unit fan speed, one per line. Empty shows the unit's own list.
     CONF_SPEED_MAP: "Auto=Auto\nLow=Low\nMedium=Medium\nHigh=High",
+    CONF_SEC_START: 8.0,
+    CONF_SEC_STOP: 6.0,
 }
 
 DEFAULT_TARGET = 68.0
@@ -54,3 +59,10 @@ TICK_INTERVAL_S = 60
 # Away within this many seconds of a switch to heat_cool (what an Away scene does
 # first) saves the mode from before that switch.
 RECENT_MODE_CHANGE_S = 5
+
+# Secondary heat (baseboards): never run them with the room at or above this.
+SECONDARY_MAX_ROOM = 80.0
+# Least time between turning secondary heaters on and off (safety offs don't wait).
+SECONDARY_MIN_S = 300
+# A room reading older than this counts as missing.
+SENSOR_STALE_S = 3600
