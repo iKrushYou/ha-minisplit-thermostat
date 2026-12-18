@@ -193,3 +193,39 @@ async def test_heater_thermostat(hass, setup):
     hass.states.async_set(HT, s.state, s.attributes)
     await press(hass, "turn_off")
     assert sp(hass) == ("heat", idle) and not on(hass, B)
+
+
+async def popup(hass, value):
+    await svc(hass, "set_swing_horizontal_mode", swing_horizontal_mode=value)
+    await hass.async_block_till_done()
+
+
+async def test_popup_control_follows_the_switch(hass, setup):
+    unit, entry = setup
+    await heating(hass, entry)
+    assert attrs(hass)["swing_horizontal_modes"] == ["on", "off"]
+    assert attrs(hass)["swing_horizontal_mode"] == "off"
+    await popup(hass, "on")
+    assert on(hass, B) and on(hass, BB1) and attrs(hass)["swing_horizontal_mode"] == "on"
+    until = attrs(hass)["boost_heat_until_ts"]
+    await popup(hass, "on")                                # again: doesn't extend the time
+    assert attrs(hass)["boost_heat_until_ts"] == until
+    await press(hass, "turn_off")
+    assert attrs(hass)["swing_horizontal_mode"] == "off" and not on(hass, BB1)
+    await press(hass)
+    assert attrs(hass)["swing_horizontal_mode"] == "on"
+    await popup(hass, "off")
+    assert not on(hass, B) and not on(hass, BB1)
+
+
+async def test_popup_control_refuses_like_the_switch(hass, setup):
+    unit, entry = setup
+    await heating(hass, entry, t=70)
+    with pytest.raises(ServiceValidationError, match="can't start"):
+        await popup(hass, "on")
+    assert attrs(hass)["swing_horizontal_mode"] == "off" and not on(hass, B)
+
+
+async def test_no_popup_control_without_heaters(hass, setup):
+    assert "swing_horizontal_mode" not in attrs(hass)
+    assert "swing_horizontal_modes" not in attrs(hass)

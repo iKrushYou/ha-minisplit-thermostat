@@ -119,6 +119,8 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
     # as the swing mode (labelled "Fan keep" by the translations). It mirrors the
     # Fan keep switch.
     _attr_swing_modes = ["on", "off"]
+    # Same for Boost heat, in the horizontal swing slot (only with secondary heaters).
+    _attr_swing_horizontal_modes = ["on", "off"]
     _attr_target_temperature_step = 1.0
     _attr_supported_features = (
         ClimateEntityFeature.TARGET_TEMPERATURE
@@ -153,6 +155,8 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
             _LOGGER.error("Ignoring the fan speed mapping: %s", err)
             self._speed_map = []
         self._sec: list[str] = list(opts.get(CONF_SECONDARY) or [])
+        if self._sec:
+            self._attr_supported_features |= ClimateEntityFeature.SWING_HORIZONTAL_MODE
         self._sec_start = float(opts[CONF_SEC_START])
         self._sec_stop = float(opts[CONF_SEC_STOP])
         self._sec_owned: set[str] = set()  # heaters we turned on
@@ -488,6 +492,15 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
         if swing_mode not in self._attr_swing_modes:
             raise ValueError(f"Unsupported fan keep value {swing_mode}")
         self._shared.set_fan_keep(swing_mode == "on")
+
+    @property
+    def swing_horizontal_mode(self) -> str:
+        return "on" if self._boost_until is not None else "off"
+
+    async def async_set_swing_horizontal_mode(self, swing_horizontal_mode: str) -> None:
+        # Choosing the current value again (a scene does) must not restart the 3 hours.
+        if swing_horizontal_mode != self.swing_horizontal_mode:
+            await self.async_set_boost(swing_horizontal_mode == "on")
 
     @property
     def current_temperature(self) -> float | None:

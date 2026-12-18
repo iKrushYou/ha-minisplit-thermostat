@@ -117,6 +117,13 @@
               "on": "On (fan runs when idle)",
               "off": "Off (unit off when idle)"
             }
+          },
+          "swing_horizontal_mode": {
+            "name": "Boost heat",
+            "state": {
+              "on": "On (backup heaters run now)",
+              "off": "Off"
+            }
           }
         }
       }
