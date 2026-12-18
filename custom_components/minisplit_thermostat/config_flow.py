@@ -28,7 +28,9 @@ def _num(lo, hi, step=1.0, unit=None):
     return selector.NumberSelector(selector.NumberSelectorConfig(**cfg))
 
 
-def _tuning_schema(cur: dict[str, Any], shown: list[str] | None = None) -> vol.Schema:
+def _tuning_schema(
+    cur: dict[str, Any], shown: list[str] | None = None, tu: str = "°F"
+) -> vol.Schema:
     g = lambda k: cur.get(k, DEFAULTS[k])  # noqa: E731
     fan_sel = {"suggested_value": cur.get(CONF_FAN_SELECT)} if cur.get(CONF_FAN_SELECT) else {}
     return vol.Schema(
@@ -39,24 +41,24 @@ def _tuning_schema(cur: dict[str, Any], shown: list[str] | None = None) -> vol.S
             vol.Optional(
                 CONF_SPEED_MAP, description={"suggested_value": g(CONF_SPEED_MAP)}
             ): selector.TextSelector(selector.TextSelectorConfig(multiline=True)),
-            vol.Required(CONF_HEAT_DRIVE, default=g(CONF_HEAT_DRIVE)): _num(50, 95),
-            vol.Required(CONF_COOL_DRIVE, default=g(CONF_COOL_DRIVE)): _num(55, 90),
-            vol.Required(CONF_BAND, default=g(CONF_BAND)): _num(0, 5, 0.5),
+            vol.Required(CONF_HEAT_DRIVE, default=g(CONF_HEAT_DRIVE)): _num(50, 95, 1, tu),
+            vol.Required(CONF_COOL_DRIVE, default=g(CONF_COOL_DRIVE)): _num(55, 90, 1, tu),
+            vol.Required(CONF_BAND, default=g(CONF_BAND)): _num(0, 5, 0.5, tu),
             vol.Required(CONF_MIN_CYCLE, default=g(CONF_MIN_CYCLE)): _num(0, 60, 1, "min"),
-            vol.Required(CONF_FREEZE_ON, default=g(CONF_FREEZE_ON)): _num(32, 60),
-            vol.Required(CONF_FREEZE_OFF, default=g(CONF_FREEZE_OFF)): _num(35, 65),
-            vol.Required(CONF_AWAY_LOW, default=g(CONF_AWAY_LOW)): _num(40, 70),
-            vol.Required(CONF_AWAY_HIGH, default=g(CONF_AWAY_HIGH)): _num(70, 95),
-            vol.Required(CONF_MIN_TEMP, default=g(CONF_MIN_TEMP)): _num(40, 70),
-            vol.Required(CONF_MAX_TEMP, default=g(CONF_MAX_TEMP)): _num(70, 95),
+            vol.Required(CONF_FREEZE_ON, default=g(CONF_FREEZE_ON)): _num(32, 60, 1, tu),
+            vol.Required(CONF_FREEZE_OFF, default=g(CONF_FREEZE_OFF)): _num(35, 65, 1, tu),
+            vol.Required(CONF_AWAY_LOW, default=g(CONF_AWAY_LOW)): _num(40, 70, 1, tu),
+            vol.Required(CONF_AWAY_HIGH, default=g(CONF_AWAY_HIGH)): _num(70, 95, 1, tu),
+            vol.Required(CONF_MIN_TEMP, default=g(CONF_MIN_TEMP)): _num(40, 70, 1, tu),
+            vol.Required(CONF_MAX_TEMP, default=g(CONF_MAX_TEMP)): _num(70, 95, 1, tu),
             vol.Required(CONF_REMOTE_SYNC, default=g(CONF_REMOTE_SYNC)): selector.BooleanSelector(),
             vol.Optional(
                 CONF_SECONDARY, description={"suggested_value": cur.get(CONF_SECONDARY) or []}
             ): selector.EntitySelector(
                 selector.EntitySelectorConfig(domain=["switch", "input_boolean"], multiple=True)
             ),
-            vol.Required(CONF_SEC_START, default=g(CONF_SEC_START)): _num(1, 30, 0.5),
-            vol.Required(CONF_SEC_STOP, default=g(CONF_SEC_STOP)): _num(0, 29, 0.5),
+            vol.Required(CONF_SEC_START, default=g(CONF_SEC_START)): _num(1, 30, 0.5, tu),
+            vol.Required(CONF_SEC_STOP, default=g(CONF_SEC_STOP)): _num(0, 29, 0.5, tu),
             vol.Required(CONF_DRY, default=g(CONF_DRY)): selector.BooleanSelector(),
             vol.Required(CONF_DRY_MIN_COOL, default=g(CONF_DRY_MIN_COOL)): _num(1, 120, 1, "min"),
             vol.Required(CONF_DRY_MINUTES, default=g(CONF_DRY_MINUTES)): _num(1, 120, 1, "min"),
@@ -172,7 +174,9 @@ class MiniSplitThermostatConfigFlow(ConfigFlow, domain=DOMAIN):
             (user_input or {}).get(CONF_SPEED_MAP, DEFAULTS[CONF_SPEED_MAP]),
         )
         return self.async_show_form(
-            step_id="tuning", data_schema=_tuning_schema(user_input or {}, shown), errors=errors,
+            step_id="tuning", data_schema=_tuning_schema(
+                user_input or {}, shown, self.hass.config.units.temperature_unit
+            ), errors=errors,
             description_placeholders=ph,
         )
 
@@ -198,6 +202,6 @@ class MiniSplitThermostatOptionsFlow(OptionsFlow):
             cur.get(CONF_SPEED_MAP, DEFAULTS[CONF_SPEED_MAP]),
         )
         return self.async_show_form(
-            step_id="init", data_schema=_tuning_schema(cur, shown), errors=errors,
+            step_id="init", data_schema=_tuning_schema(cur, shown, self.hass.config.units.temperature_unit), errors=errors,
             description_placeholders=ph,
         )
