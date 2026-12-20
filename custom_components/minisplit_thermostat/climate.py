@@ -11,7 +11,10 @@ Optional secondary heaters (baseboard relays) help when the room is far below th
 heating target: on when the gap passes the start gap, off when it shrinks to the stop
 gap. The wrapper only turns off heaters it turned on, except for its safety rules.
 
-Dry cycle: when a cooling run of at least the set time ends, the unit runs fan-only at
+Dry mode (dehumidify), for units that have it, runs the unit's own dry mode until the
+mode is changed; the room target isn't used.
+
+Dry cycle: when a cooling or Dry run of at least the set time ends, the unit runs fan-only at
 the dry speed for the set length, even if the thermostat was turned off, so the coil
 dries. Heating or renewed cooling cancels it.
 """
@@ -73,12 +76,15 @@ from .speed import nearest_shown, parse_speed_map, resolve, speed_order
 _LOGGER = logging.getLogger(__name__)
 
 MODES = [HVACMode.OFF, HVACMode.HEAT, HVACMode.COOL, HVACMode.HEAT_COOL, HVACMode.FAN_ONLY]
-UNIT_DRIVABLE = {"off", "heat", "cool", "fan_only"}
+# Dry (dehumidify) is offered only for units that have it (see hvac_modes).
+ALL_MODES = [*MODES, HVACMode.DRY]
+UNIT_DRIVABLE = {"off", "heat", "cool", "fan_only", "dry"}
 # Unit modes (set with the remote) and the thermostat mode they become. Units call
 # their own auto mode "auto" or "heat_cool".
 UNIT_MODE_MAP = {
     "off": HVACMode.OFF, "heat": HVACMode.HEAT, "cool": HVACMode.COOL,
     "fan_only": HVACMode.FAN_ONLY, "auto": HVACMode.HEAT_COOL, "heat_cool": HVACMode.HEAT_COOL,
+    "dry": HVACMode.DRY,
 }
 
 
@@ -107,13 +113,13 @@ def _f(value: Any) -> float | None:
 
 
 COMPRESSOR_MODES = ("heat", "cool", "dry")  # min-cycle applies when leaving these
+WET_MODES = ("cool", "dry")  # these wet the coil, so a dry cycle follows them
 
 class MiniSplitThermostat(ClimateEntity, RestoreEntity):
     _attr_has_entity_name = True
     _attr_name = None
     _attr_translation_key = "minisplit"
     _attr_should_poll = False
-    _attr_hvac_modes = MODES
     _attr_preset_modes = [PRESET_NONE, PRESET_AWAY]
     # The climate pop-up has no slot for an extra on/off, so Fan keep is also offered
     # as the swing mode (labelled "Fan keep" by the translations). It mirrors the
@@ -334,7 +340,7 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
         await super().async_added_to_hass()
         last = await self.async_get_last_state()
         if last is not None:
-            if last.state in MODES:
+            if last.state in ALL_MODES:
                 self._attr_hvac_mode = HVACMode(last.state)
             a = last.attributes
             for attr, name in (
@@ -408,7 +414,7 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
         unit = self.hass.states.get(self._unit)
         if self._dry_active():
             self._dry_confirmed = unit is not None and unit.state == "fan_only"
-        if unit is None or unit.state != "cool":
+        if unit is None or unit.state not in WET_MODES:
             self._cool_since = None
         elif self._cool_since is None:
             self._cool_since = unit.last_changed.timestamp()
@@ -483,6 +489,13 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
             return s.state if s and s.state not in (STATE_UNAVAILABLE, STATE_UNKNOWN) else None
         s = self.hass.states.get(self._unit)
         return s.attributes.get("fan_mode") if s else None
+
+    @property
+    def hvac_modes(self) -> list[HVACMode]:
+        unit = self.hass.states.get(self._unit)
+        has_dry = unit is not None and "dry" in (unit.attributes.get("hvac_modes") or [])
+        # A restored Dry stays listed while the unit is still loading.
+        return ALL_MODES if has_dry or self._attr_hvac_mode == HVACMode.DRY else MODES
 
     @property
     def swing_mode(self) -> str:
@@ -594,7 +607,7 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
             self._pre_away = None
 
     async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
-        if hvac_mode not in MODES:
+        if hvac_mode not in self.hvac_modes:
             raise ValueError(f"Unsupported mode {hvac_mode}")
         self._cancel_dry(f"thermostat mode set to {hvac_mode}")
         self._change_mode(HVACMode(hvac_mode))
@@ -759,9 +772,10 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
             if old.state not in gone and new.state not in gone:
                 # A real mode change (not the unit dropping off and coming back).
                 self._last_switch = time.monotonic()
-            if new.state == "cool":
-                self._cool_since = dt_now_ts()
-            elif old.state == "cool" and new.state not in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+            if new.state in WET_MODES:
+                if old.state not in WET_MODES:  # cool <-> dry is one session
+                    self._cool_since = dt_now_ts()
+            elif old.state in WET_MODES and new.state not in (STATE_UNAVAILABLE, STATE_UNKNOWN):
                 self._end_cool()
         external = False
         if (
@@ -886,20 +900,22 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
     def _want(self, umode: str) -> str:
         """What the unit should be doing now, dry cycle included."""
         want = self._want_base(umode)
-        if want in ("heat", "cool"):
-            if want != umode or umode != "cool":
-                # Heating, or cooling again: no dry cycle.
-                self._cancel_dry("heating" if want == "heat" else "cooling again")
+        if want in COMPRESSOR_MODES:
+            if want != umode or umode not in WET_MODES:
+                # Heating, cooling again or dehumidifying: no dry cycle.
+                self._cancel_dry(
+                    {"heat": "heating", "cool": "cooling again", "dry": "dehumidifying"}[want]
+                )
             return want
         if want in ("off", "fan_only") and (
-            self._dry_active() or (umode == "cool" and self._cool_long_enough())
+            self._dry_active() or (umode in WET_MODES and self._cool_long_enough())
         ):
             return "fan_only"
         return want
 
     def _drying_now(self, umode: str, want: str) -> bool:
         return want == "fan_only" and (
-            self._dry_active() or (umode == "cool" and self._cool_long_enough())
+            self._dry_active() or (umode in WET_MODES and self._cool_long_enough())
         )
 
     def _want_base(self, umode: str) -> str:
@@ -917,6 +933,8 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
             return "off"
         if mode == HVACMode.FAN_ONLY:
             return "fan_only"
+        if mode == HVACMode.DRY:
+            return "dry"  # runs until the mode is changed, whatever the room target
         if mode == HVACMode.HEAT:
             target = self._target
             if umode == "heat":
@@ -1391,6 +1409,8 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
             await self._call(
                 "climate", "set_preset_mode", {ATTR_ENTITY_ID: self._unit, "preset_mode": "none"}
             )
+        if unit.state == "dry":
+            return  # units pick their own fan speed and setpoint in Dry
         await self._push_speed()
         unit = self.hass.states.get(self._unit) or unit
         if unit.state not in ("heat", "cool"):

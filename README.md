@@ -6,7 +6,8 @@ The unit never gets your room target. The wrapper runs it at **full heat** or **
 
 ## Features
 
-- **Modes:** Off, Heat, Cool, Heat/Cool (low and high), Fan only.
+- **Modes:** Off, Heat, Cool, Heat/Cool (low and high), Fan only, and Dry on units that have it.
+- **Dry (dehumidify):** runs the unit's own dry mode until you change the mode; the room target isn't used, and the unit picks its own fan speed. The freeze guard still applies. Dry set on the remote or the unit's app is followed, and the dry cycle runs after it as after cooling.
 - **Bang-bang control with hysteresis:**
   - It turns on once the room is `band` degrees past the target.
   - It goes idle as soon as the room reaches the target.
