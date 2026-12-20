@@ -37,7 +37,35 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         add_extra_js_url(hass, f"{CARD_URL}?v={version}")
     except Exception:  # noqa: BLE001 - the card is optional, never block the thermostats
         _LOGGER.exception("Could not register room-chart-card")
+    await _load_card_mod_early(hass)
     return True
+
+
+async def _load_card_mod_early(hass: HomeAssistant) -> None:
+    """Load card-mod at app start, under the exact URL of its dashboard resource.
+
+    Dashboard resources load without the dashboard waiting for them, and card-mod
+    only styles cards created after it loads, so tiles drawn first kept the stock
+    yellow Heat/Cool icon until a refresh. Extra modules load before the app
+    renders. The same URL means the browser runs the module only once.
+    """
+    try:
+        from homeassistant.components.frontend import add_extra_js_url
+
+        resources = (hass.data.get("lovelace") or {}).get("resources") if isinstance(
+            hass.data.get("lovelace"), dict
+        ) else getattr(hass.data.get("lovelace"), "resources", None)
+        if resources is None:
+            return
+        if hasattr(resources, "async_load") and not getattr(resources, "loaded", True):
+            await resources.async_load()
+        for item in resources.async_items():
+            url = item.get("url", "")
+            if url.split("?")[0].endswith("/card-mod.js"):
+                add_extra_js_url(hass, url)
+                return
+    except Exception:  # noqa: BLE001 - optional, never block the thermostats
+        _LOGGER.debug("Could not load card-mod early", exc_info=True)
 
 
 class Shared:

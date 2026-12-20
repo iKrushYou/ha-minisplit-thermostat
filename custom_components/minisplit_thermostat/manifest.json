@@ -3,6 +3,7 @@
   "name": "Mini-split Thermostat",
   "after_dependencies": [
     "frontend",
+    "lovelace",
     "http"
   ],
   "codeowners": [
@@ -14,5 +15,5 @@
   "iot_class": "calculated",
   "issue_tracker": "https://github.com/iKrushYou/ha-minisplit-thermostat/issues",
   "requirements": [],
-  "version": "0.5.2"
+  "version": "0.5.3"
 }
