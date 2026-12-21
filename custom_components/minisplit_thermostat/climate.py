@@ -307,6 +307,7 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
             "learning_paused": self._learning_paused(),
             "dry_cycle_active": self._dry_active(),
             "freeze_guard": self._freeze,
+            "away": self._attr_preset_mode == PRESET_AWAY,
             "tuning": {
                 "sensor_offset": self._offset,
                 "soft_approach": self._approach, "approach_zone": self._zone,

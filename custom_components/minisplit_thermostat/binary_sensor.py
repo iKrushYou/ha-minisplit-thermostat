@@ -15,6 +15,7 @@ BINARY = [
     ("learning_paused", "Learning paused", "mdi:school-outline"),
     ("dry_cycle_active", "Dry cycle active", "mdi:water-off-outline"),
     ("freeze_guard", "Freeze guard active", "mdi:snowflake-alert"),
+    ("away", "Away", "mdi:account-arrow-right"),
 ]
 
 

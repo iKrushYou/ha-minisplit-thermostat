@@ -33,3 +33,13 @@ async def test_debug_entities(hass, setup):
     assert find(hass, "binary_sensor", "approach_active").state == "on"
     assert float(find(hass, "sensor", "approach_p").state) == 2.0
     assert float(find(hass, "sensor", "approach_setpoint").state) > 70
+
+
+async def test_away_binary_sensor(hass, setup):
+    await room(hass, 66)
+    await svc(hass, "set_temperature", temperature=68, hvac_mode="heat")
+    assert find(hass, "binary_sensor", "away").state == "off"
+    await svc(hass, "set_preset_mode", preset_mode="away")
+    assert find(hass, "binary_sensor", "away").state == "on"
+    await svc(hass, "set_preset_mode", preset_mode="none")
+    assert find(hass, "binary_sensor", "away").state == "off"
