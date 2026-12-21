@@ -64,7 +64,7 @@ async def setup(hass: HomeAssistant):
     hass.states.async_set(SENSOR, "70", {"unit_of_measurement": "°F", "device_class": "temperature"})
     await hass.async_block_till_done()
     entry = MockConfigEntry(domain=DOMAIN, data={"name": "Master Bedroom", "unit_entity": UNIT, "sensor_entity": SENSOR},
-                            options={"min_cycle_minutes": 10}, unique_id=UNIT)
+                            options={"min_cycle_minutes": 10, "band": 1}, unique_id=UNIT)
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
@@ -338,7 +338,7 @@ async def test_legacy_fan_keep_migrates_to_switch(hass):
     assert await async_setup_component(hass, "climate", {"climate": {"platform": "fakeunit"}})
     hass.states.async_set(SENSOR, "75", {"unit_of_measurement": "°F", "device_class": "temperature"})
     entry = MockConfigEntry(domain=DOMAIN, data={"name": "Master Bedroom", "unit_entity": UNIT, "sensor_entity": SENSOR},
-                            options={}, unique_id=UNIT)
+                            options={"band": 1}, unique_id=UNIT)
     entry.add_to_hass(hass)
     # entity ids must match the restore cache
     from homeassistant.helpers import entity_registry as er
