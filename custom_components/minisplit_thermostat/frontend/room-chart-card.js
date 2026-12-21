@@ -19,9 +19,12 @@
  *   height: 110                   # chart height in px, default 110
  *   show: { points: true, fill: true, extrema: false, name: false }
  *   name: Bathroom                # shown only with show.name
+ *
+ * Tapping a big readout opens that sensor's history (more-info) popup; a mouse
+ * click on the chart opens the first sensor's.
  */
 const DEFAULT_COLORS = ["#e8873a", "#5b8ed6", "#6dbf6a", "#c86ad1"];
-const VERSION = "0.5.0";
+const VERSION = "0.6.1";
 
 const fmtTime = (ms, hass) => {
   const d = new Date(ms);
@@ -121,6 +124,8 @@ class RoomChartCard extends HTMLElement {
         .state .v { font-size: 2.6em; font-weight: 300; color: var(--primary-text-color); }
         .state .u { font-size: 1.3em; opacity: .6; margin-left: 4px; }
         .state.right { text-align: right; }
+        .state { cursor: pointer; border-radius: 8px; }
+        .state:hover .v { opacity: .85; }
         .time { position: absolute; left: 50%; top: 22px; transform: translateX(-50%); font-size: .9em; color: var(--secondary-text-color); white-space: nowrap; opacity: 0; transition: opacity .1s; }
         .time.on { opacity: 1; }
         .chart { position: relative; flex: 1; min-height: ${c.height}px; margin-top: 8px; touch-action: pan-y; cursor: crosshair; }
@@ -147,6 +152,17 @@ class RoomChartCard extends HTMLElement {
     chart.addEventListener("pointermove", move);
     chart.addEventListener("pointerdown", move);
     chart.addEventListener("pointerleave", () => this._setHover(null));
+    chart.addEventListener("click", (ev) => {
+      if (ev.pointerType === "mouse" || ev.pointerType === undefined || ev.pointerType === "") {
+        if (matchMedia("(hover: hover)").matches) this._moreInfo(0);
+      }
+    });
+    ["left", "right"].forEach((side, i) => {
+      this.shadowRoot.querySelector(`.state.${side}`).addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        this._moreInfo(i);
+      });
+    });
     chart.addEventListener("pointercancel", () => this._setHover(null));
     chart.addEventListener("pointerup", (ev) => {
       if (ev.pointerType !== "mouse") {
@@ -154,6 +170,12 @@ class RoomChartCard extends HTMLElement {
         this._hoverTimer = setTimeout(() => this._setHover(null), 2500);
       }
     });
+  }
+
+  _moreInfo(i) {
+    const entityId = this._config?.entities[i]?.entity;
+    if (!entityId) return;
+    this.dispatchEvent(new CustomEvent("hass-more-info", { detail: { entityId }, bubbles: true, composed: true }));
   }
 
   async _fetch() {
