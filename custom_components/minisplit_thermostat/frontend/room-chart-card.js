@@ -24,7 +24,7 @@
  * click on the chart opens the first sensor's.
  */
 const DEFAULT_COLORS = ["#e8873a", "#5b8ed6", "#6dbf6a", "#c86ad1"];
-const VERSION = "0.6.2";
+const VERSION = "0.7.0";
 
 const fmtTime = (ms, hass) => {
   const d = new Date(ms);

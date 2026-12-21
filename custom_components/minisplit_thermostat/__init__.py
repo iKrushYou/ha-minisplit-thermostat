@@ -17,12 +17,13 @@ from .const import DOMAIN
 _LOGGER = logging.getLogger(__name__)
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
-CARD_URL = f"/{DOMAIN}/room-chart-card.js"
-CARD_PATH = Path(__file__).parent / "frontend" / "room-chart-card.js"
+FRONTEND_DIR = Path(__file__).parent / "frontend"
+# Dashboard cards the plugin serves and loads on every dashboard.
+CARDS = ("room-chart-card.js", "minisplit-thermostat-card.js")
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
-    """Serve the room-chart-card dashboard card and load it on every dashboard."""
+    """Serve the plugin's dashboard cards and load them on every dashboard."""
     if getattr(hass, "http", None) is None or "frontend" not in hass.config.components:
         return True
     try:
@@ -32,11 +33,15 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         manifest = Path(__file__).parent / "manifest.json"
         version = json.loads(await hass.async_add_executor_job(manifest.read_text))["version"]
         await hass.http.async_register_static_paths(
-            [StaticPathConfig(CARD_URL, str(CARD_PATH), False)]
+            [
+                StaticPathConfig(f"/{DOMAIN}/{name}", str(FRONTEND_DIR / name), False)
+                for name in CARDS
+            ]
         )
-        add_extra_js_url(hass, f"{CARD_URL}?v={version}")
-    except Exception:  # noqa: BLE001 - the card is optional, never block the thermostats
-        _LOGGER.exception("Could not register room-chart-card")
+        for name in CARDS:
+            add_extra_js_url(hass, f"/{DOMAIN}/{name}?v={version}")
+    except Exception:  # noqa: BLE001 - the cards are optional, never block the thermostats
+        _LOGGER.exception("Could not register the dashboard cards")
     await _load_card_mod_early(hass)
     return True
 
