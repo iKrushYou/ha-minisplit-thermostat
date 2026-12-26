@@ -27,8 +27,8 @@
           "max_temp": "Highest target you can set",
           "remote_sync": "Copy changes made with the remote",
           "secondary_heaters": "Secondary heaters (e.g. baseboard relays; optional)",
-          "secondary_start_gap": "Secondary heat: turn on when the room is this many degrees below the heating target",
-          "secondary_stop_gap": "Secondary heat: turn off when the room is within this many degrees of the heating target",
+          "secondary_start_gap": "Boost heat: turn on by itself when the room is this many degrees below the heating target",
+          "secondary_stop_gap": "Automatic Boost heat: turn off when the room is within this many degrees of the heating target",
           "dry_cycle": "Dry cycle after cooling (runs the fan to dry the coil)",
           "dry_min_cool_minutes": "Dry cycle: only after cooling for at least (minutes)",
           "dry_minutes": "Dry cycle length (minutes)",
@@ -36,10 +36,10 @@
           "soft_approach": "Soft approach near the target",
           "approach_zone": "Soft approach zone (degrees from target)",
           "sensor_offset": "Room sensor offset: degrees added to the room sensor's reading (use a minus sign if it reads high)",
-          "boost_stop_gap": "Boost heat: stop when the room is within this many degrees of the heating target",
-          "boost_hours": "Boost heat: stop after at most this many hours"
+          "boost_stop_gap": "Boost heat turned on by hand: stop when the room is within this many degrees of the heating target",
+          "boost_hours": "Boost heat turned on by hand: stop after at most this many hours"
         },
-        "description": "Fan speeds: one per line as Shown=Unit speed (e.g. High=Strong). Leave empty to show all of the unit's speeds. This unit's speeds: {speeds}. Secondary heaters help the mini-split when the room is far below the heating target (Heat, Heat/Cool low, Away or freeze guard). They never run with the room at 80° or above, or without a room reading. The Boost heat switch runs them right away, whatever the gap. Dry cycle: after a cooling run of at least the set time ends, the unit runs fan-only at the dry speed for the set length (also after turning the thermostat Off), to dry the coil and help prevent mold. Heating or renewed cooling cancels it."
+        "description": "Fan speeds: one per line as Shown=Unit speed (e.g. High=Strong). Leave empty to show all of the unit's speeds. This unit's speeds: {speeds}. Secondary heaters help the mini-split when the room is far below the heating target (Heat, Heat/Cool low, Away or freeze guard). They never run with the room at 80° or above, or without a room reading. This is Boost heat: its switch comes on by itself when they do. Turning it on runs them right away, whatever the gap. Turning it off keeps them off until the room is back within the turn-off gap or the thermostat stops heating (freeze protection still applies). Dry cycle: after a cooling run of at least the set time ends, the unit runs fan-only at the dry speed for the set length (also after turning the thermostat Off), to dry the coil and help prevent mold. Heating or renewed cooling cancels it."
       }
     },
     "error": {
@@ -75,8 +75,8 @@
           "max_temp": "Highest target you can set",
           "remote_sync": "Copy changes made with the remote",
           "secondary_heaters": "Secondary heaters (e.g. baseboard relays; optional)",
-          "secondary_start_gap": "Secondary heat: turn on when the room is this many degrees below the heating target",
-          "secondary_stop_gap": "Secondary heat: turn off when the room is within this many degrees of the heating target",
+          "secondary_start_gap": "Boost heat: turn on by itself when the room is this many degrees below the heating target",
+          "secondary_stop_gap": "Automatic Boost heat: turn off when the room is within this many degrees of the heating target",
           "dry_cycle": "Dry cycle after cooling (runs the fan to dry the coil)",
           "dry_min_cool_minutes": "Dry cycle: only after cooling for at least (minutes)",
           "dry_minutes": "Dry cycle length (minutes)",
@@ -84,10 +84,10 @@
           "soft_approach": "Soft approach near the target",
           "approach_zone": "Soft approach zone (degrees from target)",
           "sensor_offset": "Room sensor offset: degrees added to the room sensor's reading (use a minus sign if it reads high)",
-          "boost_stop_gap": "Boost heat: stop when the room is within this many degrees of the heating target",
-          "boost_hours": "Boost heat: stop after at most this many hours"
+          "boost_stop_gap": "Boost heat turned on by hand: stop when the room is within this many degrees of the heating target",
+          "boost_hours": "Boost heat turned on by hand: stop after at most this many hours"
         },
-        "description": "Fan speeds: one per line as Shown=Unit speed (e.g. High=Strong). Leave empty to show all of the unit's speeds. This unit's speeds: {speeds}. Secondary heaters help the mini-split when the room is far below the heating target (Heat, Heat/Cool low, Away or freeze guard). They never run with the room at 80° or above, or without a room reading. The Boost heat switch runs them right away, whatever the gap. Dry cycle: after a cooling run of at least the set time ends, the unit runs fan-only at the dry speed for the set length (also after turning the thermostat Off), to dry the coil and help prevent mold. Heating or renewed cooling cancels it."
+        "description": "Fan speeds: one per line as Shown=Unit speed (e.g. High=Strong). Leave empty to show all of the unit's speeds. This unit's speeds: {speeds}. Secondary heaters help the mini-split when the room is far below the heating target (Heat, Heat/Cool low, Away or freeze guard). They never run with the room at 80° or above, or without a room reading. This is Boost heat: its switch comes on by itself when they do. Turning it on runs them right away, whatever the gap. Turning it off keeps them off until the room is back within the turn-off gap or the thermostat stops heating (freeze protection still applies). Dry cycle: after a cooling run of at least the set time ends, the unit runs fan-only at the dry speed for the set length (also after turning the thermostat Off), to dry the coil and help prevent mold. Heating or renewed cooling cancels it."
       }
     },
     "error": {

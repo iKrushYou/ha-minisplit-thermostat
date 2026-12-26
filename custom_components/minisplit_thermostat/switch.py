@@ -1,4 +1,4 @@
-"""Switches: Fan keep (fan while idle) and Boost heat (secondary heaters on now)."""
+"""Switches: Fan keep (fan while idle) and Boost heat (the secondary heaters)."""
 from __future__ import annotations
 
 from typing import Any
@@ -65,7 +65,7 @@ class FanKeepSwitch(SwitchEntity, RestoreEntity):
 
 
 class BoostHeatSwitch(SwitchEntity):
-    """Run the secondary heaters now; the climate turns it off again by itself."""
+    """The secondary heaters: comes on by itself or by hand, see climate.py."""
 
     _attr_has_entity_name = True
     _attr_translation_key = "boost_heat"

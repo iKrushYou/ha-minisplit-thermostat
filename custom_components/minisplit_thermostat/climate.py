@@ -7,9 +7,12 @@ off), with a hysteresis band and a minimum time between switches. Fan mode is th
 unit's fan speed, taken from a fan-speed select entity if one is set, else from the
 unit's own fan modes.
 
-Optional secondary heaters (baseboard relays) help when the room is far below the
-heating target: on when the gap passes the start gap, off when it shrinks to the stop
-gap. The wrapper only turns off heaters it turned on, except for its safety rules.
+Optional secondary heaters (baseboard relays) are "Boost heat". They come on by
+themselves when the gap to the heating target passes the start gap and go off when it
+shrinks to the stop gap. Boost can also be turned on by hand (runs to near the target,
+for a limited time). Turning it off by hand keeps it off until the room is back within
+the stop gap or the thermostat stops heating; freeze protection still applies. The
+wrapper only turns off heaters it turned on, except for its safety rules.
 
 Dry mode (dehumidify), for units that have it, runs the unit's own dry mode until the
 mode is changed; the room target isn't used.
@@ -169,13 +172,14 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
         self._sec_changed = float("-inf")  # monotonic time we last switched them
         self._sec_decision = "not configured" if not self._sec else "idle"
         self._sec_ran = float("-inf")  # monotonic time they last ran (see _learning_paused)
-        # Boost heat: secondary heaters on now, whatever the gap.
+        # Boost heat by hand: secondary heaters on now, whatever the gap.
         self._boost_s = float(opts[CONF_BOOST_HOURS]) * 3600
         self._boost_stop = float(opts[CONF_BOOST_STOP])
         self._boost_until: float | None = None  # wall time it ends by itself; None: off
         self._boost_start = False  # heaters still have to be turned on for it
         self._boost_ended = False  # it just ended: its heaters still have to go off
         self._boost_result: str | None = None
+        self._boost_held = False  # turned off by hand: don't come on by itself
         self._dry = bool(opts[CONF_DRY])
         self._dry_min_cool_s = float(opts[CONF_DRY_MIN_COOL]) * 60
         self._dry_s = float(opts[CONF_DRY_MINUTES]) * 60
@@ -260,9 +264,15 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
         # Home Assistant shows the two range handles only without a single target.
         self._attr_target_temperature = None if mode == HVACMode.HEAT_COOL else t
 
+    @property
+    def _boost_on(self) -> bool:
+        """The Boost heat switch: on by hand, or the heaters running by themselves."""
+        return self._boost_until is not None or bool(self._sec_owned)
+
     @callback
     def async_write_ha_state(self) -> None:
         self._publish()
+        self._shared.set_boost(self._boost_on)
         super().async_write_ha_state()
         if self.hass is not None:
             self._shared.set_debug(self.debug_values())
@@ -303,7 +313,7 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
             "last_decision": self._decision,
             "approach_active": on,
             "secondary_heat_active": bool(self._sec_owned),
-            "boost_heat": self._boost_until is not None,
+            "boost_heat": self._boost_on,
             "learning_paused": self._learning_paused(),
             "dry_cycle_active": self._dry_active(),
             "freeze_guard": self._freeze,
@@ -396,9 +406,9 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
             if self._sec and (u := _f(a.get("boost_heat_until_ts"))) is not None:
                 if u > dt_now_ts():
                     self._boost_until, self._boost_start = u, True
-                    self._shared.set_boost(True)
                 else:
                     self._boost_ended = True
+            self._boost_held = bool(self._sec) and a.get("boost_heat_held") is True
         else:
             # First start: take the unit's current mode so nothing changes abruptly.
             unit = self.hass.states.get(self._unit)
@@ -509,7 +519,7 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
 
     @property
     def swing_horizontal_mode(self) -> str:
-        return "on" if self._boost_until is not None else "off"
+        return "on" if self._boost_on else "off"
 
     async def async_set_swing_horizontal_mode(self, swing_horizontal_mode: str) -> None:
         # Choosing the current value again (a scene does) must not restart the 3 hours.
@@ -580,7 +590,12 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
             "secondary_heat_active": bool(self._sec_owned),
             "secondary_heat_on": sorted(self._sec_owned),
             "secondary_heat_decision": self._sec_decision,
-            "boost_heat": self._boost_until is not None,
+            "boost_heat": self._boost_on,
+            "boost_heat_source": (
+                "manual" if self._boost_until is not None
+                else "auto" if self._sec_owned else None
+            ),
+            "boost_heat_held": self._boost_held,
             "boost_heat_until": (
                 dt_util.as_local(dt_util.utc_from_timestamp(self._boost_until)).isoformat()
                 if self._boost_until else None
@@ -1131,7 +1146,7 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
             return False
         return True
 
-    # Boost heat: the user wants every heater on now, however small the gap.
+    # Boost heat by hand: the user wants every heater on now, however small the gap.
     def _boost_target(self) -> float:
         return self._target if self._attr_hvac_mode == HVACMode.HEAT else self._low
 
@@ -1159,19 +1174,23 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
         self._boost_until, self._boost_start, self._boost_ended = None, False, True
         self._boost_result = why
         _LOGGER.info("%s: boost heat ended: %s", self.entity_id, why)
-        self._shared.set_boost(False)
 
     async def async_set_boost(self, on: bool) -> None:
         if on:
+            if self._boost_on and not self._boost_held:
+                return  # already running: a scene mustn't turn an automatic run into a timed one
             t = self._fresh_room()
             why = "there's no recent room reading" if t is None else self._boost_block(t)
             if why:
                 raise ServiceValidationError(f"Boost heat can't start: {why}.")
             self._boost_until = dt_now_ts() + self._boost_s
             self._boost_start, self._boost_ended, self._boost_result = True, False, "running"
-            self._shared.set_boost(True)
-        elif self._boost_until is not None:
-            self._end_boost("turned off")
+            self._boost_held = False
+        elif self._boost_on:
+            # Turning off an idle switch does nothing, so a scene can't hold it off.
+            if self._boost_until is not None:
+                self._end_boost("turned off")
+            self._boost_held = True
         self.async_write_ha_state()
         await self._control(user=True)
 
@@ -1209,6 +1228,27 @@ class MiniSplitThermostat(ClimateEntity, RestoreEntity):
                 return
             else:
                 self._boost_start = True  # heaters off below, on again with a reading
+        if self._boost_held:
+            target = self._heat_target(t) if t is not None else None
+            # Freeze protection overrides the hold (and then runs up to its off point).
+            freezing = t is not None and (
+                t < self._freeze_on or (bool(self._sec_owned) and t < self._freeze_off)
+            )
+            if t is not None and (target is None or round(target - t, 2) <= self._sec_stop):
+                self._boost_held = False  # caught up, or not heating: automatic again
+            elif not freezing:
+                self._boost_ended = False
+                if self._sec_owned:
+                    off = sorted(self._sec_owned)
+                    if not await self._switch(off, False):
+                        return  # tried again on the next run
+                    self._sec_owned.clear()
+                    self._sec_changed = time.monotonic()
+                    _LOGGER.info("%s: secondary heat off %s: boost turned off", self.entity_id, off)
+                self._sec_decision = (
+                    f"off: boost turned off; automatic again within {self._sec_stop} of target"
+                )
+                return
         if self._boost_ended:
             gap = None if t is None or (h := self._heat_target(t)) is None else h - t
             if self._sec_owned and not (gap is not None and gap > self._sec_start):

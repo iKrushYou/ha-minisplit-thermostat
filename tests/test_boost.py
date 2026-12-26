@@ -100,12 +100,81 @@ async def test_time_limit(hass, setup):
     assert attrs(hass)["boost_heat_last_result"] == "time limit reached"
 
 
-async def test_large_gap_keeps_normal_secondary_heat(hass, setup):
+async def test_comes_on_by_itself_and_goes_off(hass, setup):
     unit, entry = setup
-    await heating(hass, entry, 60)                         # gap 10: on anyway
-    await press(hass)
+    ent = await heating(hass, entry, 60)                   # gap 10
+    assert on(hass, B) and on(hass, BB1)
+    assert attrs(hass)["boost_heat_source"] == "auto"
+    assert attrs(hass)["swing_horizontal_mode"] == "on"
+    await press(hass)                                      # already on: stays automatic
+    assert attrs(hass)["boost_heat_until_ts"] is None
+    await room(hass, 64)                                   # gap 6
+    await settle(hass, ent)
+    assert not on(hass, B) and not on(hass, BB1)
+
+
+async def test_turned_off_stays_off_until_caught_up(hass, setup):
+    unit, entry = setup
+    ent = await heating(hass, entry, 60)
+    await press(hass, "turn_off")                          # at once, no 5 minute wait
+    assert not on(hass, B) and not on(hass, BB1) and not on(hass, BB2)
+    assert hass.states.get(UNIT).state == "heat"
+    await settle(hass, ent)
+    await svc(hass, "set_temperature", temperature=72)
+    await settle(hass, ent)
+    assert not on(hass, B) and attrs(hass)["boost_heat_held"]
+    await room(hass, 66)                                   # gap 6: caught up
+    assert not attrs(hass)["boost_heat_held"] and not on(hass, B)
+    await settle(hass, ent)
+    await room(hass, 60)
+    assert on(hass, B) and on(hass, BB1)
+
+
+@pytest.mark.parametrize("change", [
+    ("set_hvac_mode", {"hvac_mode": "off"}), ("set_preset_mode", {"preset_mode": "away"}),
+])
+async def test_hold_clears_when_heating_stops(hass, setup, change):
+    unit, entry = setup
+    await heating(hass, entry, 60)
     await press(hass, "turn_off")
-    assert on(hass, BB1) and not on(hass, B)
+    await svc(hass, change[0], **change[1])
+    assert not attrs(hass)["boost_heat_held"]
+
+
+async def test_turning_on_again_clears_the_hold(hass, setup):
+    unit, entry = setup
+    await heating(hass, entry, 60)
+    await popup(hass, "off")
+    assert not on(hass, B) and not on(hass, BB1)
+    await popup(hass, "on")
+    assert on(hass, B) and on(hass, BB1) and not attrs(hass)["boost_heat_held"]
+    assert attrs(hass)["boost_heat_source"] == "manual"
+
+
+async def test_off_when_idle_does_not_hold(hass, setup):
+    unit, entry = setup
+    await heating(hass, entry, 68)
+    await press(hass, "turn_off")
+    await room(hass, 60)
+    assert on(hass, B) and on(hass, BB1)
+
+
+async def test_hold_survives_reload_and_yields_to_freeze(hass, setup):
+    unit, entry = setup
+    await heating(hass, entry, 60)
+    await press(hass, "turn_off")
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    ent = next(e for e in hass.data["climate"].entities if e.entity_id == W)
+    await ent._on_tick(); await hass.async_block_till_done()
+    assert not on(hass, B) and not on(hass, BB1)
+    await room(hass, 40)                                   # freezing: heaters run anyway
+    await settle(hass, ent)
+    assert on(hass, BB1) and on(hass, B)
+    await room(hass, 47)                                   # still below the freeze off point
+    assert on(hass, BB1)
+    await room(hass, 51)
+    assert not on(hass, BB1) and not on(hass, B)
 
 
 @pytest.mark.parametrize("change", [
